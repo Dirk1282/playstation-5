@@ -1,6 +1,10 @@
 {
   "domain": "ps5",
   "name": "PlayStation 5",
+  "after_dependencies": [
+    "frontend",
+    "http"
+  ],
   "codeowners": [
     "@Dirk1282"
   ],

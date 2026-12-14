@@ -6,7 +6,9 @@ from typing import Any
 
 from homeassistant.const import CONF_HOST, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
 from .cloud import PSNCoordinator, profiles_of
 from .const import CONF_PSN_TOKEN, DOMAIN, SUBENTRY_PROFILE
@@ -24,6 +26,17 @@ PLATFORMS = [
     Platform.SWITCH,
     Platform.UPDATE,
 ]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    # Home Assistant without its frontend has no dashboards and no need for the card
+    if "frontend" in hass.config.components:
+        from .frontend import async_register_card
+
+        await async_register_card(hass)
+    return True
 
 
 def _profiles_state(entry: PS5ConfigEntry) -> dict[str, tuple[str, dict[str, Any]]]:

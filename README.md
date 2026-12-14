@@ -4,7 +4,7 @@
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-0070D1?style=flat-square&labelColor=111111&logo=homeassistant&logoColor=white)](https://www.home-assistant.io)
 [![Marketplace](https://img.shields.io/badge/Marketplace-custom-0070D1?style=flat-square&labelColor=111111)](https://hacs.xyz)
 
-<a href="https://github.com/SH1FT-W/playstation-5"><b>Original project</b></a>&emsp;<a href="#get-started">Get started</a>&emsp;<a href="#entities">Entities</a>&emsp;<a href="#examples">Examples</a>&emsp;<a href="CHANGELOG.md">Changelog</a>
+<a href="https://github.com/SH1FT-W/playstation-5"><b>Original project</b></a>&emsp;<a href="#get-started">Get started</a>&emsp;<a href="#entities">Entities</a>&emsp;<a href="#card">Card</a>&emsp;<a href="#examples">Examples</a>&emsp;<a href="CHANGELOG.md">Changelog</a>
 
 </div>
 
@@ -25,6 +25,7 @@ The PS5 does not tell the local network which game is running. If you want the g
 | Play time today, this week and this month, sessions | ✓ | ✓ |
 | Daily limit with time left | ✓ | ✓ |
 | System software update available | ✓ | ✓ |
+| Dashboard card | ✓ | ✓ |
 | Current game with cover | | ✓ |
 | Who is playing | | ✓ |
 | Play time per game, also Sony's total | | ✓ |
@@ -92,6 +93,32 @@ IDs for a console named "PlayStation 5". Names are in English and German.
 | `image.playstation_5_game_cover`, `image.playstation_5_avatar` | Cover and avatar |
 
 </details>
+
+<a id="card"></a>
+## Dashboard card
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-dark.webp" />
+  <img src="docs/images/card-light.webp" width="400" alt="The PlayStation 5 card: running game with cover, player and power button, play time with the daily limit, trophies and further players (invented data)" />
+</picture>
+
+The card comes with the integration, there is nothing else to install. Edit a dashboard, choose **Add card** and search for **PlayStation 5**. It finds the entities of the console by itself, also renamed ones, and follows your theme and language (English and German).
+
+- **Top:** the running game with cover, who plays and since when. The power button wakes the console or puts it into rest mode.
+- **Play time:** today, this week, this month. With a daily limit also what is left of it: the bar turns orange from 80 %, red when the limit is reached.
+- **Trophies and players** need the PSN login and show your account's trophies and your [added profiles](#profiles). Without the login the card leaves these parts out.
+
+A tap on a value opens its details. In the editor you can choose the console, change the name and hide play time, trophies or profiles. The same in YAML, every line but the first is optional:
+
+```yaml
+type: custom:ps5-card
+name: Living room
+show_play_time: true
+show_trophies: true
+show_profiles: false
+```
+
+If the card does not show up after an update, restart Home Assistant and reload the browser page (in the app: pull down to refresh).
 
 <a id="profiles"></a>
 ## More PSN profiles
