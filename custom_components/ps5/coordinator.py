@@ -1,4 +1,4 @@
-"""Fragt die PS5 alle 5 s per DDP ab. Keine Antwort heißt „aus“ (nicht „Fehler“)."""
+"""Fragt die PS5 alle 5 s per DDP ab. Mehrmals keine Antwort heißt „aus“ (nicht „Fehler“)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
@@ -19,6 +20,7 @@ from .const import (
     CONF_RP_KEY,
     CONF_WAKE_ENTITY,
     DOMAIN,
+    MISSED_POLLS,
     TRANSITION_SECONDS,
     UPDATE_INTERVAL,
     WAKE_ENTITY_TRANSITION_SECONDS,
@@ -72,6 +74,10 @@ class PS5Coordinator(DataUpdateCoordinator[PS5Data]):
         self.last_status: PS5Status | None = None
         # Zuletzt wirklich gemessener Zustand (ohne Übergang), für die Ruhemodus-Wiederholung
         self.last_actual: str | None = None
+        # Unanswered status queries in a row while the last known state still counts
+        self._missed = 0
+        # Last known system software; after a start from the device registry, the console may be fully off then
+        self.firmware: str | None = None
         self._retry_task: asyncio.Task[None] | None = None
         # Optionaler Cloud-Teil (Spiel, Trophäen …), None = nicht eingerichtet
         self.psn: PSNCoordinator | None = None
@@ -90,7 +96,15 @@ class PS5Coordinator(DataUpdateCoordinator[PS5Data]):
     async def _async_update_data(self) -> PS5Data:
         status = await async_get_status(self.host)
         if status is not None:
+            self._missed = 0
             self.last_status = status
+            self._update_firmware(status.firmware)
+        elif self._expected is None and self.last_actual not in (None, STATE_OFF):
+            # Not while a command is pending: going to sleep, a silent console has done what it was told
+            self._missed += 1
+            if self._missed < MISSED_POLLS:
+                return PS5Data(state=str(self.last_actual), status=self.last_status)
+            self._missed = 0
         actual = STATE_OFF if status is None else STATE_ON if status.on else STATE_REST
         self.last_actual = actual
         if self._expected is not None:
@@ -105,12 +119,21 @@ class PS5Coordinator(DataUpdateCoordinator[PS5Data]):
                 return PS5Data(state=expected, status=status or self.last_status, transition=True)
         return PS5Data(state=actual, status=status)
 
+    def _update_firmware(self, firmware: str) -> None:
+        """Remember the system software and keep the console's device up to date (the PS5 updates itself)."""
+        if not firmware or firmware == self.firmware:
+            return
+        self.firmware = firmware
+        if self.device_id is not None:
+            dr.async_get(self.hass).async_update_device(self.device_id, sw_version=firmware)
+
     @property
     def retrying(self) -> bool:
         """Läuft gerade eine Ruhemodus-Wiederholungskette im Hintergrund?"""
         return self._retry_task is not None and not self._retry_task.done()
 
     def _expect(self, state: str, seconds: float | None = None) -> None:
+        self._missed = 0
         self._expected = (state, time.monotonic() + (TRANSITION_SECONDS if seconds is None else seconds))
         current = self.data.status if self.data else self.last_status
         self.async_set_updated_data(PS5Data(state=state, status=current, transition=True))
@@ -120,13 +143,14 @@ class PS5Coordinator(DataUpdateCoordinator[PS5Data]):
         if self._retry_task is not None:
             self._retry_task.cancel()
             self._retry_task = None
-        if self.data and self.data.is_on:
+        if self.data and self.data.is_on and not self._missed:
             return
         # Fully off (#4): the console does not answer and the network wake-up cannot reach it. With a wake entity
         # set in the options, that entity wakes it instead (for example over Bluetooth). Asked afresh, the last
         # poll may be 5 s old.
         wake_entity = self.config_entry.options.get(CONF_WAKE_ENTITY)
-        if wake_entity and await async_get_status(self.host) is None:
+        answers = await async_get_status(self.host) is not None
+        if wake_entity and not answers:
             await self._async_press_wake_entity(str(wake_entity))
             self._expect(STATE_ON, WAKE_ENTITY_TRANSITION_SECONDS)
             return
@@ -138,6 +162,10 @@ class PS5Coordinator(DataUpdateCoordinator[PS5Data]):
                 translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        if not answers:
+            # The wake-up went out anyway (only the answers may have been lost), but do not pretend it is starting:
+            # automations would switch the TV over for nothing. If it does start, the next poll shows it.
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="console_off")
         self._expect(STATE_ON)
 
     async def _async_press_wake_entity(self, entity_id: str) -> None:

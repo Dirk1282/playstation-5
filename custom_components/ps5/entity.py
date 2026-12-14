@@ -23,10 +23,9 @@ def _ps5_device(coordinator: PS5Coordinator) -> tuple[set[tuple[str, str]], set[
     """Identifiers, connections, name and firmware of the console's device."""
     entry = coordinator.config_entry
     mac = entry.unique_id or entry.entry_id
-    status = coordinator.last_status
     # Only a real MAC as network connection (the entry_id would end up there otherwise)
     connections = {(dr.CONNECTION_NETWORK_MAC, mac)} if _MAC.match(mac) else set()
-    return {(DOMAIN, mac)}, connections, entry.title, status.firmware if status else None
+    return {(DOMAIN, mac)}, connections, entry.title, coordinator.firmware
 
 
 # Device infos are built in one call with keyword arguments only: Home Assistant 2026.12 turned DeviceInfo from a
@@ -45,6 +44,9 @@ def ps5_device_info(coordinator: PS5Coordinator) -> DeviceInfo:
 
 def async_register_ps5_device(hass: HomeAssistant, coordinator: PS5Coordinator) -> str:
     """Create the console's device up front and return its registry ID."""
+    if coordinator.firmware is None:
+        # Fully off since the start: keep the version from last time, None would delete it from the device
+        coordinator.firmware = _stored_firmware(hass, coordinator)
     identifiers, connections, name, firmware = _ps5_device(coordinator)
     return (
         dr.async_get(hass)
@@ -59,6 +61,15 @@ def async_register_ps5_device(hass: HomeAssistant, coordinator: PS5Coordinator) 
         )
         .id
     )
+
+
+def _stored_firmware(hass: HomeAssistant, coordinator: PS5Coordinator) -> str | None:
+    entry = coordinator.config_entry
+    identifier = (DOMAIN, entry.unique_id or entry.entry_id)
+    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
+        if identifier in device.identifiers:
+            return device.sw_version
+    return None
 
 
 class PS5Entity(CoordinatorEntity[PS5Coordinator]):
@@ -138,5 +149,5 @@ class PSNEntity(CoordinatorEntity[PSNCoordinator]):
             super().available
             and data is not None
             and not data.failed
-            and (self._part is None or self._part not in data.hidden)
+            and (self._part is None or data.shows(self._part))
         )

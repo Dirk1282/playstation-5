@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Fix:** A problem at Sony no longer looks like a rejected NPSSO token. Outages, blocks and rate limits (HTTP 403,
+  429, 5xx) are retried every 15 minutes with the stored token; a repair asks for a new one when Sony really rejects
+  it, or on the last day before the login expires if Sony could not be reached until then.
+- **Fix:** A short outage of the PSN cloud no longer interrupts the running game, the media player state and the play
+  time of the profiles. The last values stay until three rounds (about three minutes) in a row failed.
+- **Fix:** If only Sony's trophy or profile service is down, the game and the online status keep working, for the
+  console's account and for added profiles.
+- **Fix:** A short network dropout no longer switches the console to "off" and back to "on", which triggered
+  automations. It counts as off after three unanswered status queries in a row (about 15 to 20 seconds). Rest mode is
+  still shown right away.
+- **Changed:** Switching on a console that does not answer, without a wake entity, is now an error that says why.
+  Before, the switch showed "on" for 45 seconds although nothing started. The network wake-up is still sent.
+- **Fix:** The PS5 refusing the rest mode session because Remote Play is busy is retried instead of asking for a new
+  pairing.
+- **Fix:** Pairing could fail with the right PIN when the PS5's answer arrived in several pieces or its encrypted part
+  happened to contain a line break.
+- **Fix:** The installed system software stays known when Home Assistant starts while the console is fully off, and the
+  device shows a new version without a reload.
+- **Fix:** Game titles are requested in the language and country of Home Assistant instead of always in German.
+- Tests for all of the above.
+
 ## 26.12.3 – 10.12.2026
 
 - **New:** Wake entity for a console that is fully off. Wake-up over the network only works from rest mode. Under

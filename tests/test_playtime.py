@@ -12,7 +12,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.ps5.const import DOMAIN
+from custom_components.ps5.const import DOMAIN, MISSED_POLLS
 from custom_components.ps5.firmware import INFO_URL
 from custom_components.ps5.playtime import storage_key
 
@@ -72,7 +72,8 @@ async def test_counts_only_while_on(hass: HomeAssistant, console: Console, freez
     await _advance(hass, freezer, entry, 0)  # the poll sees the console on
     await _advance(hass, freezer, entry, 45)
     console.answer = None  # fully off
-    await _advance(hass, freezer, entry, 0)
+    for _ in range(MISSED_POLLS):
+        await _advance(hass, freezer, entry, 0)
     await _advance(hass, freezer, entry, 20)
     today = hass.states.get(TODAY)
     assert today.state == "45"

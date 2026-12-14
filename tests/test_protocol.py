@@ -53,6 +53,45 @@ async def test_register(ps5: FakePS5) -> None:
     assert (reg.regist_key, reg.rp_key, reg.nickname) == (REGIST_KEY, RP_KEY, "PS5-Test")
 
 
+@pytest.mark.parametrize("split", [(10,), (60,), (30, 60, 100)])
+async def test_register_answer_in_pieces(ps5: FakePS5, split: tuple[int, ...]) -> None:
+    """TCP may cut the answer anywhere, in the head as well as in the encrypted part."""
+    ps5.register_split = split
+    reg = await P.async_register("127.0.0.1", "1234567890123456789", PIN)
+    assert (reg.regist_key, reg.rp_key) == (REGIST_KEY, RP_KEY)
+
+
+@pytest.mark.parametrize("length", ["", "Content-Length: 0\r\n"])
+@pytest.mark.parametrize("stays_open", [False, True])
+async def test_register_without_length(ps5: FakePS5, length: str, stays_open: bool) -> None:
+    """No usable length: read until the PS5 closes the connection, at the latest until the time is up."""
+    ps5.register_length, ps5.register_stays_open, ps5.register_split = length, stays_open, (60,)
+    reg = await P.async_register("127.0.0.1", "1234567890123456789", PIN, seconds=0.5)
+    assert reg.regist_key == REGIST_KEY
+
+
+async def test_register_wrong_pin(ps5: FakePS5) -> None:
+    with pytest.raises(P.PS5AuthError):
+        await P.async_register("127.0.0.1", "1234567890123456789", "87654321")
+
+
+def test_registration_with_line_breaks_in_encrypted_part() -> None:
+    """The encrypted part is binary and may contain line breaks itself (about 1 in 500 pairings)."""
+    text = f"PS5-RegistKey: {REGIST_KEY}\r\nRP-Key: {RP_KEY}\r\nPS5-Nickname: PS5-Test\r\nPS5-Mac: {HOST_ID}\r\n"
+    found = 0
+    for i in range(5000):
+        nonce = i.to_bytes(16, "big")
+        body = P.SessionCipher(P._reg_key_0(int(PIN)), nonce).encrypt(text.encode())
+        if b"\r\n" not in body:
+            continue
+        found += 1
+        reg = P.parse_registration(
+            P.SessionCipher(P._reg_key_0(int(PIN)), nonce), b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + body
+        )
+        assert (reg.regist_key, reg.rp_key, reg.mac) == (REGIST_KEY, RP_KEY, HOST_ID)
+    assert found
+
+
 async def test_register_not_in_link_mode(ps5: FakePS5) -> None:
     ps5.linking = False
     with pytest.raises(P.PS5Error):
@@ -86,6 +125,25 @@ async def test_standby_busy_is_not_auth(ps5: FakePS5) -> None:
     ps5.busy = True
     with pytest.raises(P.PS5BusyError):
         await P.async_standby("127.0.0.1", REGIST_KEY, RP_KEY)
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (b"HTTP/1.1 403 Forbidden\r\nRP-Application-Reason: 80108b10\r\n\r\n", P.PS5BusyError),
+        (b"HTTP/1.1 403 Forbidden\r\nRP-Application-Reason: 80108bff\r\n\r\n", P.PS5Error),
+        (b"HTTP/1.1 503 Service Unavailable\r\n\r\n", P.PS5Error),
+        (b"HTTP/1.1 200 OK\r\n\r\n", P.PS5Error),
+        (b"HTTP/1.1 403 Forbidden\r\nRP-Application-Reason: 80108b02\r\n\r\n", P.PS5AuthError),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", P.PS5AuthError),
+    ],
+)
+async def test_control_refused(ps5: FakePS5, answer: bytes, error: type[Exception]) -> None:
+    """Only a real pairing error asks for a new pairing, everything else is retried."""
+    ps5.control_refusal = answer
+    with pytest.raises(P.PS5Error) as err:
+        await P.async_standby("127.0.0.1", REGIST_KEY, RP_KEY)
+    assert type(err.value) is error
 
 
 async def test_read_head_rejects_garbage() -> None:

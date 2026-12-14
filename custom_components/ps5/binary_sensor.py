@@ -7,7 +7,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .cloud import PART_PRESENCE, PSNCoordinator, PSNProfile, live_profiles
+from .cloud import PART_PRESENCE, PART_PROFILE, PSNCoordinator, PSNProfile, live_profiles
 from .coordinator import STATE_ON, PS5ConfigEntry, PS5Coordinator
 from .entity import PSNEntity
 
@@ -30,6 +30,7 @@ async def async_setup_entry(
 
 class PSPlusSensor(PSNEntity, BinarySensorEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _part = PART_PROFILE
 
     @property
     def is_on(self) -> bool | None:

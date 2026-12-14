@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ps5.const import DOMAIN
+from custom_components.ps5.const import DOMAIN, MISSED_POLLS
 from custom_components.ps5.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ps5.protocol import PS5AuthError, PS5Error
 
@@ -28,6 +30,13 @@ async def _refresh(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     await hass.async_block_till_done()
 
 
+async def _fully_off(hass: HomeAssistant, entry: MockConfigEntry, console: Console) -> None:
+    """No answer for so many polls in a row that the console counts as off."""
+    console.answer = None
+    for _ in range(MISSED_POLLS):
+        await _refresh(hass, entry)
+
+
 async def test_states(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
     assert hass.states.get(MP).state == "off"
     assert hass.states.get(SW).state == STATE_OFF
@@ -42,8 +51,7 @@ async def test_states(hass: HomeAssistant, setup: MockConfigEntry, console: Cons
     console.answer = status(True)
     await _refresh(hass, setup)
     assert hass.states.get(MP).state == "on"
-    console.answer = None  # komplett aus / nicht im Netz
-    await _refresh(hass, setup)
+    await _fully_off(hass, setup, console)  # komplett aus / nicht im Netz
     assert hass.states.get(MP).state == "off"
     assert hass.states.get(STATUS).state == "off"
     assert hass.states.get(GAME).state == "unknown"
@@ -231,8 +239,7 @@ async def test_retry_stops_when_console_fully_off(
     monkeypatch.setattr("custom_components.ps5.coordinator.RETRY_DELAYS", (0, 0))
     console.answer = status(True)
     await _refresh(hass, setup)
-    console.answer = None  # PS5 antwortet nicht mehr, last_status meldet aber noch „an“
-    await _refresh(hass, setup)
+    await _fully_off(hass, setup, console)  # PS5 antwortet nicht mehr, last_status meldet aber noch „an“
     await setup.runtime_data._standby_retry()
     assert console.calls == []
 
@@ -296,8 +303,7 @@ async def _wake_entity(hass: HomeAssistant, entry: MockConfigEntry) -> list[str]
 async def test_wake_entity_when_fully_off(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
     """#4: a console that does not answer is woken through the wake entity, not over the network."""
     presses = await _wake_entity(hass, setup)
-    console.answer = None
-    await _refresh(hass, setup)
+    await _fully_off(hass, setup, console)
     assert hass.states.get(STATUS).state == "off"
     await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: SW}, blocking=True)
     await hass.async_block_till_done()
@@ -305,6 +311,10 @@ async def test_wake_entity_when_fully_off(hass: HomeAssistant, setup: MockConfig
     assert console.calls == []
     assert hass.states.get(SW).state == STATE_ON
     assert hass.states.get(STATUS).attributes["changing"] is True
+    await _refresh(hass, setup)
+    await hass.services.async_call("media_player", "turn_on", {ATTR_ENTITY_ID: MP}, blocking=True)
+    await hass.async_block_till_done()
+    assert presses == [WAKE]  # already starting: not pressed a second time
     console.answer = status(True)
     await _refresh(hass, setup)
     assert hass.states.get(STATUS).attributes["changing"] is False
@@ -340,11 +350,73 @@ async def test_wake_entity_not_used_from_rest_mode(
 
 
 async def test_fully_off_without_wake_entity(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
-    """Without the option nothing changes: the network wake-up is sent as before."""
+    """Without the option: the network wake-up is sent anyway, but an error instead of a false "on"."""
+    await _fully_off(hass, setup, console)
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: SW}, blocking=True)
+    assert err.value.translation_key == "console_off"
+    assert console.calls == ["wakeup"]
+    assert hass.states.get(SW).state == STATE_OFF
+    assert hass.states.get(STATUS).attributes["changing"] is False
+
+
+async def test_short_dropout_keeps_state(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
+    """A few unanswered polls are a network dropout: no "off" and "on" again that would trigger automations."""
+    console.answer = status(True)
+    await _refresh(hass, setup)
+    states: list[str] = []
+    hass.bus.async_listen(
+        "state_changed",
+        lambda event: states.append(event.data["new_state"].state) if event.data["entity_id"] == SW else None,
+    )
+    for _ in range(2):  # an answer in between starts the count again
+        console.answer = None
+        for _ in range(MISSED_POLLS - 1):
+            await _refresh(hass, setup)
+        console.answer = status(True)
+        await _refresh(hass, setup)
+    assert states == []
+    await _fully_off(hass, setup, console)
+    assert states == [STATE_OFF]
+    assert hass.states.get(STATUS).state == "off"
+
+
+async def test_turn_on_during_dropout(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
+    """Just unplugged, still shown as on: switching on is not skipped as "already on"."""
+    console.answer = status(True)
+    await _refresh(hass, setup)
     console.answer = None
     await _refresh(hass, setup)
-    await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: SW}, blocking=True)
+    assert hass.states.get(SW).state == STATE_ON
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: SW}, blocking=True)
     assert console.calls == ["wakeup"]
+
+
+def _device_firmware(hass: HomeAssistant, entry: MockConfigEntry) -> str | None:
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return device.sw_version
+
+
+async def test_firmware_survives_start_while_off(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
+    """Home Assistant starts while the console is fully off: the known system software stays."""
+    assert _device_firmware(hass, setup) == "14.10.00.03"
+    console.answer = None
+    assert await hass.config_entries.async_reload(setup.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "off"
+    assert _device_firmware(hass, setup) == "14.10.00.03"
+    assert hass.states.get("update.ps5_123_system_software").attributes["installed_version"] == "14.10.00"
+
+
+async def test_firmware_update_reaches_device(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
+    """The PS5 installed an update: the device shows it without a reload."""
+    console.answer = replace(status(True), system_version="14200001")
+    await _refresh(hass, setup)
+    assert _device_firmware(hass, setup) == "14.20.00.01"
+    console.answer = replace(status(True), system_version="")  # an answer without a version changes nothing
+    await _refresh(hass, setup)
+    assert _device_firmware(hass, setup) == "14.20.00.01"
 
 
 async def test_wake_entity_script(hass: HomeAssistant, setup: MockConfigEntry, console: Console) -> None:
@@ -371,8 +443,7 @@ async def test_wake_entity_unavailable(
     """#4: a wake entity that is gone (or cannot be pressed) is an error that names it, nothing is sent."""
     hass.states.async_set("light.wrong_kind", "off")
     hass.config_entries.async_update_entry(setup, options={"wake_entity": entity_id})
-    console.answer = None
-    await _refresh(hass, setup)
+    await _fully_off(hass, setup, console)
     with pytest.raises(HomeAssistantError) as err:
         await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: SW}, blocking=True)
     assert err.value.translation_key == "wake_entity_unavailable"

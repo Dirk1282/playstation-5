@@ -20,7 +20,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
 from custom_components.ps5 import psn
-from custom_components.ps5.cloud import PSNCoordinator, async_exchange_npsso, issue_id
+from custom_components.ps5.cloud import FAILED_ROUNDS, PSNCoordinator, async_exchange_npsso, issue_id
 from custom_components.ps5.const import DOMAIN
 from custom_components.ps5.firmware import INFO_URL, FirmwareCoordinator, local_version, parse_info_page
 
@@ -315,13 +315,123 @@ async def test_npsso_rejected_asks_once(
 async def test_npsso_unreachable_retries(
     hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    """Sony beim NPSSO-Tausch nicht erreichbar: nächste Runde wieder versuchen."""
-    mock_psn(aioclient_mock, refresh_expires_in=86400)
+    """Sony beim NPSSO-Tausch nicht erreichbar: nach einer Pause wieder versuchen, Reparatur erst am letzten Tag."""
+    mock_psn(aioclient_mock, refresh_expires_in=2 * 86400)
     aioclient_mock.get(psn.AUTHORIZE_URL, exc=aiohttp.ClientError("weg"))
-    entry = await _setup(hass, {**NPSSO_DATA, "psn_refresh_expires": time.time() + 86400})
-    await entry.runtime_data.psn.async_refresh()
+    entry = await _setup(hass, {**NPSSO_DATA, "psn_refresh_expires": time.time() + 2 * 86400})
+    coordinator = entry.runtime_data.psn
+    await coordinator.async_refresh()
+    assert _authorize_calls(aioclient_mock) == 1  # not every minute
+    coordinator._renew_not_before = 0
+    await coordinator.async_refresh()
     assert _authorize_calls(aioclient_mock) == 2
-    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry.entry_id)) is not None
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, issue_id(entry.entry_id)) is None
+    coordinator.client.refresh_expires_at = time.time() + 3600
+    await coordinator.async_refresh()
+    issue = issues.async_get_issue(DOMAIN, issue_id(entry.entry_id))
+    assert issue is not None and issue.translation_key == "psn_token_expiring"
+
+
+@pytest.mark.parametrize(
+    ("http_status", "location", "rejected"),
+    [
+        (302, "x://r?error=login_required", True),
+        (302, "https://login.invalid/signin", True),
+        (400, None, True),
+        (302, "x://r?error=server_error", False),
+        (302, "x://r?error=temporarily_unavailable", False),
+        (200, None, False),
+        (403, None, False),
+        (429, None, False),
+        (503, None, False),
+    ],
+)
+async def test_npsso_rejected_or_sony_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, http_status: int, location: str | None, rejected: bool
+) -> None:
+    """Only an answer about the token itself is a rejected NPSSO, not an outage, block or rate limit."""
+    aioclient_mock.get(psn.AUTHORIZE_URL, status=http_status, headers={"Location": location} if location else {})
+    with pytest.raises(psn.PSNError) as err:
+        await psn.async_token_from_npsso(async_get_clientsession(hass), "npsso")
+    assert isinstance(err.value, psn.PSNTokenError) is rejected
+
+
+async def test_expired_while_sony_down_asks_nothing(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Token expired and Sony down: no repair for a new NPSSO, the stored one works again later."""
+    mock_psn(aioclient_mock, token_status=400)
+    aioclient_mock.get(psn.AUTHORIZE_URL, status=503)
+    entry = await _setup(hass, NPSSO_DATA)
+    coordinator = entry.runtime_data.psn
+    await coordinator.async_refresh()
+    assert _authorize_calls(aioclient_mock) == 1
+    assert not coordinator.last_update_success
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry.entry_id)) is None
+    mock_psn(aioclient_mock)
+    aioclient_mock.get(psn.AUTHORIZE_URL, status=302, headers={"Location": "x://r?code=c"})
+    coordinator._renew_not_before = 0
+    coordinator.client.refresh_expires_at = time.time() - 60
+    await coordinator.async_refresh()
+    assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
+
+
+async def test_short_outage_keeps_values(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Single failed rounds do not interrupt the running game; a longer outage does."""
+    console.answer = status(True)
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    with patch.object(coordinator.client, "presence", side_effect=psn.PSNError("down")):
+        for _ in range(FAILED_ROUNDS - 1):
+            await coordinator.async_refresh()
+            assert hass.states.get("media_player.ps5_123").state == "playing"
+            assert hass.states.get("sensor.ps5_123_game").state == "EA SPORTS FC 26"
+            assert hass.states.get("sensor.ps5_123_online_status").state == "availabletoplay"
+        await coordinator.async_refresh()
+        assert hass.states.get("media_player.ps5_123").state == "on"
+        assert hass.states.get("sensor.ps5_123_online_status").state == "unavailable"
+    await coordinator.async_refresh()
+    assert hass.states.get("media_player.ps5_123").state == "playing"
+    with patch.object(coordinator.client, "presence", side_effect=psn.PSNError("down")):
+        await coordinator.async_refresh()  # a success in between starts the count again
+    assert hass.states.get("media_player.ps5_123").state == "playing"
+
+
+async def test_trophies_down_keeps_game(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Only Sony's trophy service fails: game, online status and PS Plus stay, the trophies follow on recovery."""
+    console.answer = status(True)
+    mock_psn(aioclient_mock)
+    with patch.object(psn.PSNClient, "trophies", side_effect=psn.PSNError("HTTP 503")):
+        entry = await _setup(hass)
+        assert hass.states.get("sensor.ps5_123_game").state == "EA SPORTS FC 26"
+        assert hass.states.get("binary_sensor.ps5_123_playstation_plus").state == "on"
+        assert hass.states.get("sensor.ps5_123_trophy_level").state == "unavailable"
+        assert hass.states.get("sensor.ps5_123_latest_trophy").state == "unavailable"
+    coordinator = entry.runtime_data.psn
+    await coordinator.async_refresh()  # not a trophy round, but after a failure they are fetched right away
+    assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
+    assert hass.states.get("sensor.ps5_123_latest_trophy").state == "Welcome to the Coast"
+    with (
+        patch.object(psn.PSNClient, "trophies", side_effect=psn.PSNError("HTTP 503")),
+        patch("custom_components.ps5.cloud._LOGGER") as log,
+    ):
+        coordinator._round = 0
+        for _ in range(FAILED_ROUNDS - 1):
+            await coordinator.async_refresh()
+            assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        assert log.warning.call_count == 1
+    assert hass.states.get("sensor.ps5_123_trophy_level").state == "unavailable"
+    assert hass.states.get("sensor.ps5_123_game").state == "EA SPORTS FC 26"
+    await coordinator.async_refresh()
+    assert hass.states.get("sensor.ps5_123_latest_trophy").state == "Welcome to the Coast"
 
 
 async def test_options_enable_and_disable(
@@ -506,18 +616,30 @@ async def test_latest_trophy(hass: HomeAssistant, console: Console, aioclient_mo
     assert any("npServiceName=trophy2" in c and "/users/" in c and NP_ID in c for c in calls)
 
 
-async def test_latest_trophy_texts_in_ha_language(
-    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+@pytest.mark.parametrize(
+    ("language", "country", "sent"), [("en-GB", "GB", "GB"), ("fr", None, "US"), ("de", None, "DE"), ("de", "AT", "AT")]
+)
+async def test_texts_in_ha_language(
+    hass: HomeAssistant,
+    console: Console,
+    aioclient_mock: AiohttpClientMocker,
+    language: str,
+    country: str | None,
+    sent: str,
 ) -> None:
-    """Trophy texts are requested in the HA language, not the fixed German of the other PSN calls (#2)."""
-    hass.config.language = "en-GB"
+    """Game titles and trophy texts are requested in the language and country of Home Assistant (#2)."""
+    hass.config.language, hass.config.country = language, country
     mock_psn(aioclient_mock)
+    aioclient_mock.get(INFO_URL.format(locale="de-de"), text=INFO_PAGE)
     await _setup(hass)
-    text_calls = [
-        c for c in aioclient_mock.mock_calls if str(c[1]).startswith(psn.TITLE_TROPHIES_URL.format(np_id=NP_ID))
-    ]
-    assert text_calls
-    assert all(c[3]["Accept-Language"].startswith("en-GB") for c in text_calls)
+    for url in (
+        psn.PRESENCE_URL.format(account_id=ACCOUNT),
+        psn.TITLES_URL.format(account_id=ACCOUNT),
+        psn.TITLE_TROPHIES_URL.format(np_id=NP_ID),
+    ):
+        headers = [c[3] for c in aioclient_mock.mock_calls if str(c[1]).startswith(url)]
+        assert headers
+        assert all(h["Accept-Language"] == psn.text_language(language) and h["Country"] == sent for h in headers)
 
 
 def test_text_language() -> None:

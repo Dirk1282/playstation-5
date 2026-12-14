@@ -41,8 +41,7 @@ class PS5FirmwareUpdate(PS5Entity, UpdateEntity):
 
     @property
     def installed_version(self) -> str | None:
-        status = self.coordinator.data.status or self.coordinator.last_status
-        return local_version(status.firmware if status else None)
+        return local_version(self.coordinator.firmware)
 
     @property
     def latest_version(self) -> str | None:

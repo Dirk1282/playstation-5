@@ -36,7 +36,7 @@ async def async_setup_entry(
                         else None
                     ),
                 ),
-                PSNImage(hass, coordinator, psn, "avatar", lambda d: d.avatar_url),
+                PSNImage(hass, coordinator, psn, "avatar", lambda d: d.avatar_url, part=PART_PROFILE),
             ]
         )
         for profile in live_profiles(entry, psn.profiles):

@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import struct
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
@@ -62,6 +63,8 @@ class PS5BusyError(PS5Error):
 RP_INVALID_PSN_ID = "80108b02"
 RP_REGIST_FAILED = "80108b09"
 RP_IN_USE = "80108b10"
+# More than any real answer to the pairing request
+MAX_REGISTRATION = 8192
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,10 +280,12 @@ def build_registration(account_b64: str, pin: str, nonce: bytes) -> tuple[Sessio
 
 
 def parse_registration(cipher: SessionCipher, response: bytes) -> Registration:
-    parts = response.split(b"\r\n")
-    if not parts or b"200 OK" not in parts[0]:
-        raise PS5AuthError(f"Kopplung abgelehnt: {parts[0][:60]!r}" if parts else "keine Antwort")
-    body = cipher.decrypt(parts[-1]).decode(errors="replace")
+    # Only the first empty line separates head and body: the encrypted body may contain line breaks itself
+    head, _, encrypted = response.partition(b"\r\n\r\n")
+    first = head.split(b"\r\n", 1)[0]
+    if b"200 OK" not in first:
+        raise PS5AuthError(f"Kopplung abgelehnt: {first[:60]!r}")
+    body = cipher.decrypt(encrypted).decode(errors="replace")
     info = dict(line.split(": ", 1) for line in body.split("\r\n") if ": " in line)
     if "PS5-RegistKey" not in info or "RP-Key" not in info:
         raise PS5Error("Kopplung: unvollständige Antwort")
@@ -290,6 +295,35 @@ def parse_registration(cipher: SessionCipher, response: bytes) -> Registration:
         nickname=info.get("PS5-Nickname", "PS5"),
         mac=info.get("PS5-Mac", ""),
     )
+
+
+def _registration_complete(response: bytes) -> bool:
+    head, separator, body = response.partition(b"\r\n\r\n")
+    if not separator:
+        return False
+    if b"200 OK" not in head.split(b"\r\n", 1)[0]:
+        return True  # refused: the body does not matter
+    match = re.search(rb"\r\ncontent-length:[ \t]*(\d+)", head, re.IGNORECASE)
+    # Without a usable length only the end of the connection (or the time limit) tells
+    return match is not None and 0 < int(match[1]) <= len(body)
+
+
+async def _read_registration(reader: asyncio.StreamReader, seconds: float) -> bytes:
+    """Read the whole answer: TCP may deliver it in several pieces."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    response = b""
+    while not _registration_complete(response) and len(response) < MAX_REGISTRATION:
+        try:
+            chunk = await asyncio.wait_for(reader.read(1024), deadline - loop.time())
+        except TimeoutError:
+            if b"\r\n\r\n" not in response:
+                raise
+            break  # no length given and the connection stays open: what is there has to do
+        if not chunk:
+            break
+        response += chunk
+    return response
 
 
 class _RegistInitProtocol(asyncio.DatagramProtocol):
@@ -323,7 +357,7 @@ async def async_register(host: str, account_id: str, pin: str, seconds: float = 
         try:
             writer.write(request)
             await writer.drain()
-            response = await asyncio.wait_for(reader.read(1024), seconds)
+            response = await _read_registration(reader, seconds)
         finally:
             writer.close()
     except (OSError, TimeoutError) as err:
@@ -403,6 +437,17 @@ def build_message(cipher: SessionCipher, msg_type: int, payload: bytes = b"") ->
     return struct.pack("!IHxx", len(payload), msg_type) + payload
 
 
+def _session_error(status: int, headers: dict[str, str]) -> PS5Error:
+    """Why the PS5 refused a session request: busy, pairing deleted or something else (worth a retry)."""
+    reason = headers.get("rp-application-reason", "").lower()
+    if reason == RP_IN_USE:
+        return PS5BusyError("Remote Play gerade belegt")
+    text = f"Sitzung abgelehnt (HTTP {status} {reason})"
+    if reason in (RP_INVALID_PSN_ID, RP_REGIST_FAILED) or (status in (401, 403) and not reason):
+        return PS5AuthError(text)
+    return PS5Error(text)
+
+
 async def async_standby(host: str, regist_key: str, rp_key: str, seconds: float = 5.0) -> None:
     """Steuer-Sitzung öffnen, auf die Sitzungs-ID warten, Ruhemodus senden."""
     base = {"Host": f"{host}:{RP_PORT}", "User-Agent": USER_AGENT, "Content-Length": "0", "RP-Version": RP_VERSION}
@@ -418,12 +463,7 @@ async def async_standby(host: str, regist_key: str, rp_key: str, seconds: float 
         finally:
             writer.close()
         if status != 200 or "rp-nonce" not in headers:
-            reason = headers.get("rp-application-reason", "").lower()
-            if reason == RP_IN_USE:
-                raise PS5BusyError("Remote Play gerade belegt")
-            if reason in (RP_INVALID_PSN_ID, RP_REGIST_FAILED) or (status in (401, 403) and not reason):
-                raise PS5AuthError(f"Sitzung abgelehnt (HTTP {status} {reason})")
-            raise PS5Error(f"Sitzung abgelehnt (HTTP {status} {reason})")
+            raise _session_error(status, headers)
         nonce = b64decode(headers["rp-nonce"])
         cipher = SessionCipher(rp_aes_key(nonce, bytes.fromhex(rp_key)), rp_nonce(nonce))
 
@@ -434,7 +474,7 @@ async def async_standby(host: str, regist_key: str, rp_key: str, seconds: float 
             await writer.drain()
             status, headers = await _read_head(reader, seconds)
             if status != 200 or "rp-server-type" not in headers:
-                raise PS5AuthError(f"Steuer-Sitzung abgelehnt (HTTP {status})")
+                raise _session_error(status, headers)
             cipher.decrypt(b64decode(headers["rp-server-type"]))
 
             deadline = asyncio.get_running_loop().time() + seconds

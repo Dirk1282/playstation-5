@@ -28,6 +28,9 @@ CONF_RP_KEY = "rp_key"
 
 # DDP ist eine kleine UDP-Anfrage – alle 5 s reicht, damit Automationen (HDMI-Umschalten) schnell reagieren
 UPDATE_INTERVAL = timedelta(seconds=5)
+# So many status queries in a row may go unanswered until the console counts as off (about 15 to 20 s): a short
+# network dropout must not look like switching off and on again
+MISSED_POLLS = 3
 # So lange zeigen wir nach Aufwecken/Ruhemodus den erwarteten Zustand, bis die PS5 ihn meldet
 TRANSITION_SECONDS = 45
 # Waking through the wake entity (#4) starts a console that is fully off: it takes longer to answer

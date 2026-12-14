@@ -21,6 +21,12 @@ class FakePS5:
         self.app: tuple[str, str] | None = None
         self.linking = True
         self.busy = False
+        # Refusal of the control session (after a successful init), as a raw answer
+        self.control_refusal: bytes | None = None
+        # Pairing answer: header line with the length of the body ("{}"), pieces it is sent in, close afterwards
+        self.register_length = "Content-Length: {}\r\n"
+        self.register_split: tuple[int, ...] = ()
+        self.register_stays_open = False
         self.woken_with: str | None = None
         self.standby_received = False
         self.ddp_port = 0
@@ -116,9 +122,19 @@ class FakePS5:
         text = f"PS5-RegistKey: {REGIST_KEY}\r\nRP-Key: {RP_KEY}\r\nPS5-Nickname: PS5-Test\r\nPS5-Mac: {HOST_ID}\r\n"
         # Der Client entschlüsselt mit seinem dec-Zähler 0
         answer = P.SessionCipher(P._reg_key_0(int(PIN)), nonce)
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" + answer.encrypt(text.encode()))
+        encrypted = answer.encrypt(text.encode())
+        message = f"HTTP/1.1 200 OK\r\n{self.register_length.format(len(encrypted))}\r\n".encode() + encrypted
+        for start, end in zip((0, *self.register_split), (*self.register_split, len(message)), strict=True):
+            writer.write(message[start:end])
+            await writer.drain()
+            await asyncio.sleep(0.02)
+        if self.register_stays_open:
+            await reader.read()
 
     async def _control(self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self.control_refusal is not None:
+            writer.write(self.control_refusal)
+            return
         nonce = self._nonce
         cipher = P.SessionCipher(P.rp_aes_key(nonce, bytes.fromhex(RP_KEY)), P.rp_nonce(nonce))
         headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n")[1:] if ": " in line)

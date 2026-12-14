@@ -51,7 +51,7 @@ TOKEN_HEADERS = {
     "Content-Type": "application/x-www-form-urlencoded",
     "User-Agent": "com.sony.snei.np.android.sso.share.oauth.versa.USER_AGENT",
 }
-API_HEADERS = {"Accept-Language": "de-DE,de;q=0.9", "Country": "DE", "User-Agent": "Mozilla/5.0 (Linux; Android 14)"}
+API_HEADERS = {"User-Agent": "Mozilla/5.0 (Linux; Android 14)"}
 PROFILE_URL = "https://m.np.playstation.com/api/userProfile/v1/internal/users/{account_id}/profiles"
 PRESENCE_URL = "https://m.np.playstation.com/api/userProfile/v2/internal/users/{account_id}/basicPresences"
 TROPHY_URL = "https://m.np.playstation.com/api/trophy/v1/users/{account_id}/trophySummary"
@@ -65,6 +65,8 @@ TITLE_TROPHIES_URL = "https://m.np.playstation.com/api/trophy/v1/npCommunication
 LOOKUP_URL = "https://us-prof.np.community.playstation.net/userProfile/v1/users/{online_id}/profile2"
 # PSN online IDs: 3 to 16 letters, digits, hyphens and underscores
 ONLINE_ID = re.compile(r"^[A-Za-z0-9_-]{3,16}$")
+# OAuth errors that say something about Sony's server, not about the NPSSO
+TEMPORARY_ERRORS = {"server_error", "temporarily_unavailable"}
 
 
 async def async_token_from_npsso(session: aiohttp.ClientSession, npsso: str) -> dict[str, Any]:
@@ -110,6 +112,11 @@ async def async_token_from_npsso(session: aiohttp.ClientSession, npsso: str) -> 
                 location = resp.headers.get("Location", "")
             query = parse_qs(urlparse(location).query)
             if "code" not in query:
+                # Only Sony's own verdict counts as a rejected NPSSO: a redirect without a code (a wrong token comes
+                # back with error=…) or HTTP 400/401. Outages, blocks and rate limits (403, 429, 5xx) are temporary.
+                rejected = bool(location) or resp.status in (400, 401)
+                if not rejected or TEMPORARY_ERRORS & set(query.get("error", [])):
+                    raise PSNError(f"NPSSO: HTTP {resp.status}")
                 raise PSNTokenError("NPSSO abgelehnt")
 
             resp = await session.post(
@@ -165,11 +172,12 @@ class PSNClient:
         account_id: str,
         refresh_token: str,
         on_new_token: Callable[[dict[str, Any]], None],
-        language: str = "de",
+        language: str = "en",
+        country: str | None = None,
     ) -> None:
         self._session = session
-        # Trophy names and descriptions follow the HA language (Sony falls back to English for unknown ones)
-        self._text_language = text_language(language)
+        # Game titles and trophy texts follow the HA language (Sony falls back to English for unknown ones)
+        self._headers = API_HEADERS | {"Accept-Language": text_language(language), "Country": country or "US"}
         self.account_id = account_id
         self._refresh_token = refresh_token
         self._on_new_token = on_new_token
@@ -214,12 +222,8 @@ class PSNClient:
             self.refresh_expires_at = now + float(token["refresh_token_expires_in"])
         self._on_new_token({"refresh_token": self._refresh_token, "refresh_expires_at": self.refresh_expires_at})
 
-    async def _get(
-        self, url: str, params: dict[str, str] | None = None, *, language: str | None = None
-    ) -> dict[str, Any]:
-        headers = API_HEADERS | {"Authorization": f"Bearer {await self._token()}"}
-        if language:
-            headers["Accept-Language"] = language
+    async def _get(self, url: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        headers = self._headers | {"Authorization": f"Bearer {await self._token()}"}
         try:
             async with asyncio.timeout(20):
                 resp = await self._session.get(url, params=params, headers=headers)
@@ -270,7 +274,7 @@ class PSNClient:
             return {}
         # ISO timestamps from Sony (all UTC, "Z") sort correctly as text
         last = max(mine, key=lambda t: str(t["earnedDateTime"]))
-        texts = await self._get(TITLE_TROPHIES_URL.format(np_id=np_id), params, language=self._text_language)
+        texts = await self._get(TITLE_TROPHIES_URL.format(np_id=np_id), params)
         info: dict[str, Any] = next(
             (t for t in texts.get("trophies") or [] if t.get("trophyId") == last.get("trophyId")), {}
         )
@@ -301,7 +305,10 @@ class PSNClient:
 
 
 def text_language(language: str) -> str:
-    """Accept-Language for Sony's trophy texts from the HA language ("de", "en-GB" ...), English as fallback."""
+    """Accept-Language for Sony's game titles and trophy texts from the HA language ("de", "en-GB" ...).
+
+    English is the fallback.
+    """
     lang = (language or "en").replace("_", "-")
     primary = lang.split("-")[0].lower()
     return f"{lang},{primary};q=0.9,en;q=0.8" if primary != "en" else f"{lang},en;q=0.9"

@@ -18,6 +18,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.ps5 import psn
+from custom_components.ps5.cloud import FAILED_ROUNDS
 from custom_components.ps5.const import DOMAIN
 from custom_components.ps5.diagnostics import async_get_config_entry_diagnostics
 from custom_components.ps5.playtime import storage_key
@@ -349,6 +350,10 @@ async def test_profile_failure_keeps_owner(
     # Failing again later: the latest trophy is kept for the next fetch (no extra requests once it works again)
     mock_psn(aioclient_mock)
     mock_profile(aioclient_mock, presence_status=500)
+    for _ in range(FAILED_ROUNDS - 1):  # a short failure keeps the values
+        await coordinator.async_refresh()
+        assert hass.states.get(E_LATEST).state == "Welcome to the Coast"
+        assert hass.states.get(E_GAME).state == "Example Kart"
     await coordinator.async_refresh()
     assert hass.states.get(E_LATEST).state == "unavailable"
     assert coordinator.data.profiles[FRIEND].latest_trophy["name"] == "Welcome to the Coast"
@@ -356,6 +361,35 @@ async def test_profile_failure_keeps_owner(
     await coordinator.async_refresh()
     assert hass.states.get(E_LATEST).state == "Welcome to the Coast"
     assert _calls(aioclient_mock, psn.TITLES_URL.format(account_id=FRIEND)) == 0
+
+
+async def test_profile_trophies_down_keeps_game(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Only Sony's trophy service fails: the profile's game and online status stay."""
+    mock_all(aioclient_mock, trophies_status=503)
+    await _setup(hass)
+    assert hass.states.get(E_GAME).state == "Example Kart"
+    assert hass.states.get(E_ONLINE).state == "availabletoplay"
+    assert hass.states.get(E_AVATAR).state != "unavailable"
+    assert hass.states.get(E_LEVEL).state == "unavailable"
+    assert hass.states.get(E_LATEST).state == "unavailable"
+
+
+async def test_hidden_part_stays_hidden_while_sony_fails(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """An outage says nothing about the privacy settings: hidden trophies are not logged as visible again."""
+    mock_all(aioclient_mock, trophies_status=403)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    assert coordinator.data.profiles[FRIEND].hidden == {"trophies"}
+    mock_all(aioclient_mock, trophies_status=503)
+    coordinator._round = 0
+    with patch("custom_components.ps5.cloud._LOGGER") as log:
+        await coordinator.async_refresh()
+    assert coordinator.data.profiles[FRIEND].hidden == {"trophies"}
+    assert not log.info.called and not log.warning.called
 
 
 async def test_profile_token_error_is_the_owners(

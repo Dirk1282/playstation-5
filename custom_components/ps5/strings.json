@@ -224,6 +224,9 @@
     "firmware_no_version": {
       "message": "No version number found on Sony's system software page."
     },
+    "console_off": {
+      "message": "The PS5 does not answer, it is probably fully off. Waking it up over the network only works from rest mode. If something else can wake it, set it as the wake entity in the options."
+    },
     "wake_entity_unavailable": {
       "message": "The wake entity {entity} is not available, so the console cannot be woken while it is fully off."
     }

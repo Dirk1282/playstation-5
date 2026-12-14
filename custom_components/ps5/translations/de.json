@@ -224,6 +224,9 @@
     "firmware_no_version": {
       "message": "Auf Sonys Systemsoftware-Seite wurde keine Versionsnummer gefunden."
     },
+    "console_off": {
+      "message": "Die PS5 antwortet nicht, vermutlich ist sie ganz aus. Über das Netzwerk lässt sie sich nur aus dem Ruhemodus aufwecken. Kann etwas anderes sie wecken, trage es in den Optionen als Weck-Entität ein."
+    },
     "wake_entity_unavailable": {
       "message": "Die Weck-Entität {entity} ist nicht verfügbar, die ganz ausgeschaltete Konsole lässt sich so nicht wecken."
     }

@@ -5,6 +5,9 @@ Additional PSN profiles (#3, config subentries) are read the same way with the o
 presence every minute, trophies and profile every 15th round. What Sony does not show for a profile (not friends,
 privacy settings) only makes that profile's matching entities unavailable and is logged once per change.
 
+A failed request does not count right away: the last values stay until FAILED_ROUNDS rounds in a row failed. Trophies
+and profile fail on their own, so the game and the online status keep working while only Sony's trophy service is down.
+
 Fällt die Cloud aus, bleiben nur diese Entitäten unbekannt – Steuerung und An/Aus laufen lokal weiter.
 Das Erneuerungs-Token läuft fest ~10 Tage nach dem NPSSO-Tausch ab (die stündliche Erneuerung verlängert nicht, live
 13.–25.10.2026). Darum bleibt das NPSSO gespeichert und liefert kurz vor Ablauf selbst ein neues. Erst wenn Sony das
@@ -13,7 +16,7 @@ NPSSO ablehnt (oder keins gespeichert ist), meldet eine Reparatur mit Einfügefe
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 import logging
@@ -55,8 +58,14 @@ CLOUD_INTERVAL = timedelta(seconds=60)
 SLOW_EVERY = 15
 # So früh vor Ablauf des Erneuerungs-Tokens erscheint die Reparatur (ohne gespeichertes NPSSO)
 WARN_BEFORE = 7 * 24 * 3600
-# So früh holt das gespeicherte NPSSO ein neues Erneuerungs-Token; klappt das nicht, erscheint die Reparatur
+# So früh holt das gespeicherte NPSSO ein neues Erneuerungs-Token; lehnt Sony es ab, erscheint die Reparatur
 RENEW_BEFORE = 3 * 24 * 3600
+# With a stored NPSSO the repair only appears this late when Sony cannot be reached (it may still work by then)
+WARN_BEFORE_RETRYING = 24 * 3600
+# Pause after a failed NPSSO exchange, so a block or rate limit at Sony is not answered with a request every minute
+RENEW_RETRY = 15 * 60
+# So many failed rounds in a row (one a minute) until the last values no longer count
+FAILED_ROUNDS = 3
 SSO_URL = "https://ca.account.sony.com/api/v1/ssocookie"
 
 
@@ -124,9 +133,21 @@ class PSNData:
     latest_for: dict[str, Any] | None = None
     # Owner's data only: the additional profiles by account ID, each in the same shape (#3)
     profiles: dict[str, PSNData] = field(default_factory=dict)
-    # Additional profile only: parts Sony refuses to show, and whether its last fetch failed (old values kept)
+    # Additional profile only: parts Sony refuses to show
     hidden: set[str] = field(default_factory=set)
-    failed: bool = False
+    # Trophies and profile: failed rounds in a row by part (old values kept)
+    part_failures: dict[str, int] = field(default_factory=dict)
+    # Additional profile only: failed rounds in a row of the whole profile (old values kept)
+    failures: int = 0
+
+    @property
+    def failed(self) -> bool:
+        return self.failures >= FAILED_ROUNDS
+
+    def shows(self, part: str) -> bool:
+        """Whether the values of this part count: not hidden, and not failing for too long or from the start."""
+        failures = self.part_failures.get(part, 0)
+        return part not in self.hidden and failures < FAILED_ROUNDS and (not failures or bool(getattr(self, part)))
 
     @property
     def game(self) -> dict[str, Any]:
@@ -176,6 +197,7 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
             str(entry.data[CONF_PSN_TOKEN]),
             self._save_token,
             hass.config.language,
+            hass.config.country or ("DE" if hass.config.language.startswith("de") else None),
         )
         self.client.refresh_expires_at = entry.data.get(CONF_PSN_EXPIRES)
         # Additional profiles (#3), fixed while the entry is loaded: a changed subentry reloads it
@@ -183,6 +205,10 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         self._round = 0
         # Sony hat das gespeicherte NPSSO abgelehnt: bis zum nächsten Laden nicht erneut versuchen
         self._npsso_rejected = False
+        # No new NPSSO exchange before this time (monotonic), after one that did not get through
+        self._renew_not_before: float | None = None
+        # Failed rounds in a row
+        self._failures = 0
 
     @callback
     def _save_token(self, token: dict[str, Any]) -> None:
@@ -214,11 +240,19 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         return bool(self._entry.data.get(CONF_PSN_NPSSO)) and not self._npsso_rejected
 
     async def _async_renew(self, *, force: bool = False) -> bool:
-        """Mit dem gespeicherten NPSSO ein neues Erneuerungs-Token holen, wenn das alte bald (oder schon) abläuft."""
+        """Mit dem gespeicherten NPSSO ein neues Erneuerungs-Token holen, wenn das alte bald (oder schon) abläuft.
+
+        With force (the old token is already dead) an unreachable Sony is raised as PSNError: the NPSSO may well be
+        fine, so this must not end in a repair that asks for a new one.
+        """
         if not self._can_renew:
             return False
         expires = self.client.refresh_expires_at
         if not force and (expires is None or expires - time.time() > RENEW_BEFORE):
+            return False
+        if self._renew_not_before is not None and time.monotonic() < self._renew_not_before:
+            if force:
+                raise PSNError("NPSSO exchange failed, next attempt in a few minutes")
             return False
         try:
             token = await async_token_from_npsso(self._session, str(self._entry.data[CONF_PSN_NPSSO]))
@@ -227,8 +261,12 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
             self._npsso_rejected = True
             return False
         except PSNError as err:
-            _LOGGER.debug("PSN renewal via NPSSO failed, retrying next round: %s", err)
+            _LOGGER.debug("PSN renewal via NPSSO failed, retrying in %s s: %s", RENEW_RETRY, err)
+            self._renew_not_before = time.monotonic() + RENEW_RETRY
+            if force:
+                raise
             return False
+        self._renew_not_before = None
         self.client.store(token)
         return True
 
@@ -243,43 +281,74 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
     async def _async_fetch_account(self, account_id: str | None, old: PSNData | None, *, slow: bool) -> PSNData:
         """One account's data: the owner's (None) or an additional profile's, with the same requests."""
         data = PSNData()
-        data.presence = await self._part(data, PART_PRESENCE, self.client.presence(account_id), account_id)
-        if old is None or slow:
-            data.trophies = await self._part(data, PART_TROPHIES, self.client.trophies(account_id), account_id)
-            data.profile = await self._part(data, PART_PROFILE, self.client.profile(account_id), account_id)
-        else:
-            data.trophies, data.profile = old.trophies, old.profile
-            data.hidden |= old.hidden - {PART_PRESENCE}
-        if PART_TROPHIES not in data.hidden:
-            await self._async_latest_trophy(data, old, slow=old is None or slow, account_id=account_id)
-        return data
-
-    @staticmethod
-    async def _part(
-        data: PSNData, part: str, request: Awaitable[dict[str, Any]], account_id: str | None
-    ) -> dict[str, Any]:
-        """Run one request; for an additional profile Sony refusing it only hides that part."""
         try:
-            return await request
+            data.presence = await self.client.presence(account_id)
         except PSNNotVisibleError:
             if account_id is None:
                 raise  # the owner's own data: a real error as before
-            data.hidden.add(part)
-            return {}
+            data.hidden.add(PART_PRESENCE)
+        data.trophies = await self._slow_part(data, old, PART_TROPHIES, self.client.trophies, account_id, slow=slow)
+        data.profile = await self._slow_part(data, old, PART_PROFILE, self.client.profile, account_id, slow=slow)
+        if PART_TROPHIES in data.part_failures:
+            if old is not None:
+                data.latest_trophy, data.latest_for = old.latest_trophy, old.latest_for
+        elif PART_TROPHIES not in data.hidden:
+            fetched = old is None or slow or PART_TROPHIES in old.part_failures
+            await self._async_latest_trophy(data, old, slow=fetched, account_id=account_id)
+        return data
+
+    async def _slow_part(
+        self,
+        data: PSNData,
+        old: PSNData | None,
+        part: str,
+        request: Callable[[str | None], Awaitable[dict[str, Any]]],
+        account_id: str | None,
+        *,
+        slow: bool,
+    ) -> dict[str, Any]:
+        """Trophies or profile: fetched in a slow round or after a failure, otherwise the old values stay.
+
+        A failure only counts for this part. Sony refusing it hides the part of an additional profile.
+        """
+        before: dict[str, Any] = getattr(old, part) if old is not None else {}
+        failures = old.part_failures.get(part, 0) if old is not None else 0
+        if old is not None and not slow and not failures:
+            data.hidden |= old.hidden & {part}
+            return before
+        try:
+            result = await request(account_id)
+        except PSNTokenError:
+            raise
+        except PSNError as err:
+            if account_id is not None and isinstance(err, PSNNotVisibleError):
+                data.hidden.add(part)
+                return {}
+            data.part_failures[part] = failures + 1
+            if old is not None:
+                data.hidden |= old.hidden & {part}
+            if failures + 1 == FAILED_ROUNDS:
+                _LOGGER.warning("%s: PSN %s not available: %s", self._entry.title, part, err)
+            else:
+                _LOGGER.debug("PSN %s not available, retrying next round: %s", part, err)
+            return before
+        if failures >= FAILED_ROUNDS:
+            _LOGGER.info("%s: PSN %s available again", self._entry.title, part)
+        return result
 
     async def _async_fetch_profile(self, profile: PSNProfile, old: PSNData | None, *, slow: bool) -> PSNData:
         """An additional profile; its failure never fails the owner's data or the other profiles."""
         try:
             # After a failed round the trophy part is fetched again right away instead of waiting for the next slow one
             data = await self._async_fetch_account(
-                profile.account_id, old, slow=slow or (old is not None and old.failed)
+                profile.account_id, old, slow=slow or (old is not None and old.failures > 0)
             )
         except PSNTokenError:
             raise  # the owner's login, handled like the owner's own requests
         except PSNError as err:
             _LOGGER.debug("PSN profile %s not available, retrying next round: %s", profile.title, err)
-            # Keep the last values for the latest trophy check; the entities show unavailable meanwhile
-            return replace(old, failed=True) if old is not None else PSNData(failed=True)
+            # Keep the last values; the entities show unavailable once too many rounds in a row failed
+            return replace(old, failures=old.failures + 1) if old is not None else PSNData(failures=FAILED_ROUNDS)
         self._log_hidden(profile, old.hidden if old is not None else set(), data.hidden)
         return data
 
@@ -333,17 +402,24 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
                     raise
                 data = await self._async_fetch(self.data)
         except PSNTokenError as err:
+            self._failures = 0
             self._issue(expired=True)
             raise UpdateFailed(translation_domain=DOMAIN, translation_key="psn_expired") from err
         except PSNError as err:
+            self._failures += 1
+            if self.data is not None and self.last_update_success and self._failures < FAILED_ROUNDS:
+                _LOGGER.debug("PSN not reachable, keeping the last values: %s", err)
+                return self.data
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="psn_unreachable",
                 translation_placeholders={"error": str(err)},
             ) from err
+        self._failures = 0
         expires = self.client.refresh_expires_at
-        # Mit NPSSO lief die Erneuerung eben schon; ist der Ablauf trotzdem so nah, hat sie nicht geklappt
-        warn_before = RENEW_BEFORE if self._can_renew else WARN_BEFORE
+        # With a usable NPSSO the renewal keeps trying while Sony is not reachable: no repair before the last day.
+        # A rejected NPSSO is asked for at once (the renewal only starts RENEW_BEFORE the expiry).
+        warn_before = WARN_BEFORE_RETRYING if self._can_renew else WARN_BEFORE
         if expires is not None and expires - time.time() < warn_before:
             self._issue(expired=False)
         else:

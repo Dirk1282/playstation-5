@@ -65,7 +65,7 @@ IDs for a console named "PlayStation 5". Names are in English and German.
 |:--|:--|
 | `media_player.playstation_5` | Playing (with game and cover), on or off. Switches on and off. |
 | `switch.playstation_5_power` | On = running, off = rest mode. The one for automations. |
-| `sensor.playstation_5_status` | On, rest mode or off. A console that does not answer counts as off, never as an error. |
+| `sensor.playstation_5_status` | On, rest mode or off. A console that does not answer three times in a row (about 15 to 20 seconds) counts as off, never as an error. |
 | `sensor.playstation_5_play_time_today`<br>`sensor.playstation_5_play_time_this_week` | Minutes the console was on. Today from midnight, the week from Monday. Kept across restarts. |
 | `update.playstation_5_system_software` | Installed version against Sony's latest, with release notes. |
 
@@ -158,7 +158,7 @@ actions:
 
 ## Good to know
 
-- Wake-up over the network works from rest mode only, not when the console is fully off. If something else in Home Assistant can wake it from fully off, set it as the wake entity, see [Wake from fully off](#wake-from-fully-off).
+- Wake-up over the network works from rest mode only, not when the console is fully off. If something else in Home Assistant can wake it from fully off, set it as the wake entity, see [Wake from fully off](#wake-from-fully-off). Without one, switching on a console that does not answer fails with an error instead of showing "on".
 - If the PS5 refuses rest mode (it does for about a minute after waking up), Home Assistant retries in the background and keeps showing off.
 - No game launching or button presses. That would need a full Remote Play session.
 - System updates are installed by the PS5 itself in rest mode. The update entity only shows that one is there.
@@ -169,7 +169,7 @@ actions:
 - **"The PS5 is not waiting for pairing".** Keep **Pair device** open on the PS5 until Home Assistant is done.
 - **Switching off asks for a new PIN.** The device was removed on the PS5 under Remote Play. Pair again.
 - **Wake-up does nothing.** Check the three rest mode switches under [Get started](#get-started).
-- **Cloud entities unavailable.** Sony is not reachable or the login was rejected. Look at **Settings > Repairs**.
+- **Cloud entities unavailable.** Sony has not been reachable for about three minutes or the login was rejected. A repair under **Settings > Repairs** only appears if you have to do something.
 - **A profile's values unavailable.** Sony hides them: check friendship and privacy settings under [More PSN profiles](#profiles). The log names the hidden part.
 - **Debug log:**
 
