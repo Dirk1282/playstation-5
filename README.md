@@ -278,11 +278,3 @@ Test requirements: `pip install -r requirements_test.txt`. GitHub Actions runs t
 <sub>PlayStation 5 is an independent project, not affiliated with, endorsed or sponsored by Sony Interactive Entertainment. PlayStation, PS5 and PlayStation Network are trademarks or registered trademarks of Sony Interactive Entertainment Inc.</sub>
 
 <br/>
-
-<div align="center">
-<a href="https://sh1ft-w.github.io"><img src="https://sh1ft-w.github.io/readme/footer.png" width="640" alt="All SH1FT-W projects"></a>
-<br/>
-<sub>More open source for Home Assistant and the Mac at <a href="https://sh1ft-w.github.io">sh1ft-w.github.io</a></sub>
-<br/>
-<sub>Like this project? Support its original author: <a href="https://buymeacoffee.com/sh1ft_w">Buy me a coffee</a></sub>
-</div>
