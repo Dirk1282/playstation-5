@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 26.12.5 – 14.12.2026
+
 - **New:** Dashboard card "PlayStation 5", included in the integration: running game with cover, player and power
   button, play time with the daily limit, trophies and the added profiles. Choose it with "Add card"; it finds the
   console's entities by itself and needs no other cards. English and German, light and dark.
