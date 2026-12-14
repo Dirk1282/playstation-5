@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 26.12.4 – 14.12.2026
+
 - **New:** Sensor "Active player": who is on the console, your own account or an added PSN profile. Game, cover, media
   player and the play time per game of the console now follow that player. Before, they stayed empty when somebody
   else than the console's account was playing.
