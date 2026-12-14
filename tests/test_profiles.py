@@ -25,7 +25,19 @@ from custom_components.ps5.playtime import storage_key
 from custom_components.ps5.psn import PSNTokenError
 
 from .conftest import ENTRY_DATA, MAC, Console, status
-from .test_cloud import ACCOUNT, CLOUD_DATA, EARNED, NP_ID, PRESENCE, PROFILE, TITLES, TROPHIES, mock_psn
+from .test_cloud import (
+    ACCOUNT,
+    CLOUD_DATA,
+    EARNED,
+    MENU,
+    NP_ID,
+    PRESENCE,
+    PROFILE,
+    PROGRESS,
+    TITLES,
+    TROPHIES,
+    mock_psn,
+)
 
 FRIEND = "9876543210987654321"
 OTHER = "1111222233334444555"
@@ -62,6 +74,7 @@ FRIEND_PROFILE = {
     "onlineId": ONLINE_ID,
     "avatars": [{"size": "xl", "url": "https://image.api.playstation.com/kid.png"}],
 }
+FRIEND_GAMES = {"titles": [{"titleId": "PPSA01234_00", "name": "Example Kart", "playDuration": "PT3H", "playCount": 4}]}
 LOOKUP = {"profile": {"accountId": FRIEND, "onlineId": "kid_player-7", "currentOnlineId": ONLINE_ID}}
 
 E_ONLINE = "sensor.kid_player_7_online_status"
@@ -84,6 +97,7 @@ def mock_profile(
     trophies_status: int = 200,
     lookup: dict[str, Any] = LOOKUP,
     lookup_status: int = 200,
+    games_status: int = 200,
 ) -> None:
     """The friend's answers, registered after mock_psn (which clears the mock)."""
     mock.get(psn.PRESENCE_URL.format(account_id=FRIEND), status=presence_status, json=presence)
@@ -91,6 +105,8 @@ def mock_profile(
     mock.get(psn.PROFILE_URL.format(account_id=FRIEND), json=FRIEND_PROFILE)
     mock.get(psn.TITLES_URL.format(account_id=FRIEND), json=TITLES)
     mock.get(psn.EARNED_URL.format(account_id=FRIEND, np_id=NP_ID), json=EARNED)
+    mock.get(psn.GAMES_URL.format(account_id=FRIEND), status=games_status, json=FRIEND_GAMES)
+    mock.get(psn.TITLE_PROGRESS_URL.format(account_id=FRIEND), json=PROGRESS)
     lookup_url = re.compile(re.escape(psn.LOOKUP_URL.split("{")[0]))
     mock.get(lookup_url, status=lookup_status, json=lookup)
 
@@ -264,14 +280,15 @@ async def test_profile_values(hass: HomeAssistant, console: Console, aioclient_m
 
 
 async def test_profile_requests(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
-    """Per profile only its presence each minute; trophies in the slow round, latest trophy only on new counts."""
-    mock_all(aioclient_mock)
+    """In the menu only the presence each minute; trophies in the slow round, latest trophy only on new counts."""
+    menu = {"basicPresence": {**FRIEND_PRESENCE["basicPresence"], "gameTitleInfoList": []}}
+    mock_all(aioclient_mock, presence=menu)
     entry = await _setup(hass)
     coordinator = entry.runtime_data.psn
     trophy_url = psn.TROPHY_URL.format(account_id=FRIEND)
     titles_url = psn.TITLES_URL.format(account_id=FRIEND)
     assert _calls(aioclient_mock, titles_url) == 1
-    mock_all(aioclient_mock)
+    mock_all(aioclient_mock, presence=menu)
     await coordinator.async_refresh()  # ordinary minute
     assert _calls(aioclient_mock, psn.PRESENCE_URL.format(account_id=FRIEND)) == 1
     assert _calls(aioclient_mock, trophy_url) == 0
@@ -281,11 +298,83 @@ async def test_profile_requests(hass: HomeAssistant, console: Console, aioclient
     assert _calls(aioclient_mock, trophy_url) == 1
     assert _calls(aioclient_mock, titles_url) == 0
     more = {**FRIEND_TROPHIES, "earnedTrophies": {**FRIEND_TROPHIES["earnedTrophies"], "bronze": 31}}
-    mock_all(aioclient_mock, trophies=more)
+    mock_all(aioclient_mock, presence=menu, trophies=more)
     coordinator._round = 0
     await coordinator.async_refresh()
     assert _calls(aioclient_mock, titles_url) == 1
     assert hass.states.get("sensor.kid_player_7_bronze_trophies").state == "31"
+
+
+PLAYER = "sensor.ps5_123_active_player"
+
+
+async def test_active_player(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory
+) -> None:
+    """The owner first, then a profile in a game; the console shows that player's game."""
+    console.answer = status(True)
+    mock_all(aioclient_mock)
+    entry = await _setup(hass)
+    psn_coordinator = entry.runtime_data.psn
+    state = hass.states.get
+    assert state(PLAYER).state == "Testspieler_42"
+    assert state(PLAYER).attributes["players"] == ["Testspieler_42", ONLINE_ID]
+    assert state("sensor.ps5_123_game").state == "EA SPORTS FC 26"
+    offline = {"basicPresence": {"availability": "unavailable", "primaryPlatformInfo": {"onlineStatus": "offline"}}}
+    mock_psn(aioclient_mock, presence=offline)
+    mock_profile(aioclient_mock)
+    await psn_coordinator.async_refresh()
+    assert state(PLAYER).state == ONLINE_ID and state(PLAYER).attributes["game"] == "Example Kart"
+    assert state("sensor.ps5_123_game").state == "Example Kart"
+    player = state("media_player.ps5_123")
+    assert player.state == "playing" and player.attributes["media_title"] == "Example Kart"
+    assert state("image.ps5_123_game_cover").state != "unknown"
+    await entry.runtime_data.async_refresh()
+    freezer.tick(timedelta(minutes=5))
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state("sensor.ps5_123_play_time_today").attributes["games"] == {"Example Kart": 5}
+    # The owner in the menu: it is the owner's console, the friend may be playing at home
+    mock_psn(aioclient_mock, presence=MENU)
+    mock_profile(aioclient_mock)
+    await psn_coordinator.async_refresh()
+    assert state(PLAYER).state == "Testspieler_42"
+    assert state("sensor.ps5_123_game").state == "unknown"
+    console.answer = status(False)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state(PLAYER).state == "unknown" and state(PLAYER).attributes["players"] == []
+
+
+async def test_profile_games_hidden(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """The list of played games has its own privacy setting."""
+    mock_all(aioclient_mock, games_status=403)
+    entry = await _setup(hass)
+    assert entry.runtime_data.psn.data.profiles[FRIEND].hidden == {"games"}
+    assert hass.states.get("sensor.kid_player_7_total_play_time_in_game").state == "unavailable"
+    assert hass.states.get("sensor.kid_player_7_trophy_progress_in_game").state == "38"
+
+
+async def test_profile_limit(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory
+) -> None:
+    """Each profile has a limit of its own, on its own device."""
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    freezer.move_to(datetime(2026, 11, 3, 16, 0, tzinfo=TZ))
+    console.answer = status(True)
+    mock_all(aioclient_mock)
+    entry = await _setup(hass)
+    number = "number.kid_player_7_daily_play_time_limit"
+    await hass.services.async_call("number", "set_value", {"entity_id": number, "value": 15}, blocking=True)
+    await _advance(hass, freezer, entry, 10)
+    assert hass.states.get("sensor.kid_player_7_play_time_left_today").state == "5"
+    await _advance(hass, freezer, entry, 5)
+    assert hass.states.get("binary_sensor.kid_player_7_daily_limit_reached").state == "on"
+    assert hass.states.get("binary_sensor.ps5_123_daily_limit_reached").state == "off"
+    assert hass.states.get("number.ps5_123_daily_play_time_limit").state == "0"
+    registry = er.async_get(hass)
+    assert registry.async_get(number).config_subentry_id == SUB_ID
+    assert registry.async_get(number).unique_id == f"{MAC}_psn_{FRIEND}_daily_limit"
 
 
 async def test_profile_not_visible(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:

@@ -1,0 +1,93 @@
+blueprint:
+  name: "PS5: switch the TV to the console"
+  description: >-
+    Selects the console's input on the TV when the PS5 starts, and can switch the TV on first. When the PS5 goes to
+    rest mode, actions of your choice run, but only while the TV still shows the console.
+  domain: automation
+  author: SH1FT-W
+  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/tv_input.yaml
+  homeassistant:
+    min_version: 2026.9.0
+  input:
+    power:
+      name: PS5 power switch
+      description: The switch "Power" of the console.
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain: switch
+    tv:
+      name: TV
+      selector:
+        entity:
+          filter:
+            domain: media_player
+    source:
+      name: Input of the PS5
+      description: The name as the TV's media player lists it in "source_list", for example HDMI 2.
+      selector:
+        text:
+    turn_on_tv:
+      name: Switch the TV on
+      description: Switch the TV on first if it is off.
+      default: true
+      selector:
+        boolean:
+    when_off:
+      name: When the PS5 is switched off
+      description: For example switch the TV off. Only runs while the TV still shows the console's input.
+      default: []
+      selector:
+        action:
+
+mode: restart
+max_exceeded: silent
+
+variables:
+  tv: !input tv
+  source: !input source
+  turn_on_tv: !input turn_on_tv
+
+triggers:
+  - trigger: state
+    entity_id: !input power
+    from: "off"
+    to: "on"
+    id: "started"
+  - trigger: state
+    entity_id: !input power
+    from: "on"
+    to: "off"
+    id: "stopped"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "started"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ turn_on_tv and states(tv) in ['off', 'standby', 'unavailable', 'unknown'] }}"
+            then:
+              - action: media_player.turn_on
+                target:
+                  entity_id: !input tv
+              - wait_template: "{{ states(tv) not in ['off', 'standby', 'unavailable', 'unknown'] }}"
+                timeout: "00:00:30"
+          - if:
+              - condition: template
+                value_template: "{{ state_attr(tv, 'source') != source }}"
+            then:
+              - action: media_player.select_source
+                target:
+                  entity_id: !input tv
+                data:
+                  source: !input source
+      - conditions:
+          - condition: trigger
+            id: "stopped"
+          - condition: template
+            value_template: "{{ state_attr(tv, 'source') == source }}"
+        sequence: !input when_off

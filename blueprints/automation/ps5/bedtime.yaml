@@ -1,0 +1,128 @@
+blueprint:
+  name: "PS5: bedtime"
+  description: >-
+    Puts the PS5 into rest mode at bedtime, with a warning before. Until the morning it is put back to rest mode when
+    somebody switches it on.
+  domain: automation
+  author: SH1FT-W
+  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/bedtime.yaml
+  homeassistant:
+    min_version: 2026.9.0
+  input:
+    power:
+      name: PS5 power switch
+      description: The switch "Power" of the console.
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain: switch
+    warn_at:
+      name: Warning at
+      default: "20:45:00"
+      selector:
+        time:
+    bedtime:
+      name: Bedtime
+      default: "21:00:00"
+      selector:
+        time:
+    morning:
+      name: Allowed again from
+      default: "07:00:00"
+      selector:
+        time:
+    days:
+      name: Days
+      description: Days on which bedtime falls. The night then lasts until the next morning.
+      default:
+        - mon
+        - tue
+        - wed
+        - thu
+        - sun
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Monday
+              value: mon
+            - label: Tuesday
+              value: tue
+            - label: Wednesday
+              value: wed
+            - label: Thursday
+              value: thu
+            - label: Friday
+              value: fri
+            - label: Saturday
+              value: sat
+            - label: Sunday
+              value: sun
+    keep_off:
+      name: Keep it off during the night
+      description: Put the PS5 back to rest mode when somebody switches it on before the morning.
+      default: true
+      selector:
+        boolean:
+    warn_actions:
+      name: Warning
+      description: For example a message or an announcement.
+      default: []
+      selector:
+        action:
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+variables:
+  warn_at: !input warn_at
+  bedtime: !input bedtime
+  morning: !input morning
+  days: !input days
+  keep_off: !input keep_off
+  names: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+  time: "{{ now().strftime('%H:%M:%S') }}"
+  # The day on which the bedtime of this warning or of this night falls
+  night_of: >-
+    {% if trigger.id == 'warn' %}
+      {{ names[(now() + timedelta(days=1 if warn_at > bedtime else 0)).weekday()] }}
+    {% else %}
+      {{ names[(now() - timedelta(days=0 if time >= bedtime else 1)).weekday()] }}
+    {% endif %}
+  night: >-
+    {{ (time >= bedtime or time < morning) if bedtime > morning else (bedtime <= time < morning) }}
+
+triggers:
+  - trigger: time
+    at: !input warn_at
+    id: "warn"
+  - trigger: time
+    at: !input bedtime
+    id: "bedtime"
+  - trigger: state
+    entity_id: !input power
+    to: "on"
+    id: "started"
+
+conditions:
+  - condition: state
+    entity_id: !input power
+    state: "on"
+  - condition: template
+    value_template: "{{ night_of | trim in days }}"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "warn"
+        sequence: !input warn_actions
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'bedtime' or (keep_off and night) }}"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: !input power

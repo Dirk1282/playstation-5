@@ -9,9 +9,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .cloud import PART_PRESENCE, PART_PROFILE, PSNCoordinator, PSNData, PSNProfile, live_profiles
+from .cloud import PART_PRESENCE, PART_PROFILE, PSNCoordinator, PSNData, PSNProfile, cover_url, live_profiles
 from .coordinator import PS5ConfigEntry, PS5Coordinator
 from .entity import PSNEntity
+from .sensor import cloud_game
 
 PARALLEL_UPDATES = 0
 
@@ -29,12 +30,9 @@ async def async_setup_entry(
                     coordinator,
                     psn,
                     "game_cover",
-                    # Only while the PS5 is on (like the game sensor): PSN may still list a game in rest mode
-                    lambda d: (
-                        d.cover_url
-                        if d.playing_on_ps5 and coordinator.data is not None and coordinator.data.is_on
-                        else None
-                    ),
+                    # The console's game like the game sensor: only while the PS5 is on (PSN may still list a game
+                    # in rest mode), and an additional profile's if the owner is not playing
+                    lambda _: cover_url(cloud_game(coordinator)),
                 ),
                 PSNImage(hass, coordinator, psn, "avatar", lambda d: d.avatar_url, part=PART_PROFILE),
             ]

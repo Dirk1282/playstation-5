@@ -247,3 +247,119 @@ async def test_clock_behind_keeps_counts(
     await _advance(hass, freezer, entry, 5)
     assert _value(hass, WEEK) == 125
     assert _value(hass, TODAY) == 15
+
+
+# --- Month, sessions, daily limit ---
+
+MONTH = "sensor.ps5_123_play_time_this_month"
+LEFT = "sensor.ps5_123_play_time_left_today"
+REACHED = "binary_sensor.ps5_123_daily_limit_reached"
+LIMIT = "number.ps5_123_daily_play_time_limit"
+ON_SINCE = "sensor.ps5_123_on_since"
+LAST = "sensor.ps5_123_last_session"
+
+
+async def test_month(hass: HomeAssistant, console: Console, freezer: FrozenDateTimeFactory) -> None:
+    """Runs over the end of the week and starts again on the 1st."""
+    freezer.move_to(at(2026, 11, 29, 23, 30))  # Sunday
+    console.answer = status(True)
+    entry = await _setup(hass)
+    await _advance(hass, freezer, entry, 60)
+    assert (_value(hass, WEEK), _value(hass, MONTH)) == (30, 60)
+    assert hass.states.get(MONTH).attributes["last_reset"] == "2026-11-01T00:00:00+01:00"
+    freezer.move_to(at(2026, 11, 30, 23, 55))
+    await _advance(hass, freezer, entry, 0)
+    await _advance(hass, freezer, entry, 10)
+    assert (_value(hass, WEEK), _value(hass, MONTH)) == (40, 5)
+
+
+@pytest.mark.parametrize(("week", "month"), [("2026-11-02", 120), ("2026-10-26", 10)])
+async def test_update_from_version_without_month(
+    hass: HomeAssistant,
+    console: Console,
+    freezer: FrozenDateTimeFactory,
+    hass_storage: dict[str, Any],
+    week: str,
+    month: int,
+) -> None:
+    """The month starts with the week that is already known, or with the day if the week began last month."""
+    day = "2026-11-04" if week == "2026-11-02" else "2026-11-01"
+    entry = MockConfigEntry(domain=DOMAIN, title="PS5-123", unique_id=MAC, data=ENTRY_DATA)
+    hass_storage[storage_key(entry.entry_id)] = {
+        "version": 1,
+        "key": storage_key(entry.entry_id),
+        "data": {
+            "day": {"start": day, "on": 600.0, "in_game": 0.0, "games": {}},
+            "week": {"start": week, "on": 7200.0, "in_game": 0.0, "games": {"A": 60.0}},
+        },
+    }
+    freezer.move_to(datetime.fromisoformat(f"{day}T12:00:00+01:00"))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _value(hass, MONTH) == month
+    assert entry.runtime_data.playtime.month.games is not entry.runtime_data.playtime.week.games
+    assert hass.states.get(LIMIT).state == "0" and hass.states.get(LEFT).state == "unknown"
+
+
+async def test_sessions(hass: HomeAssistant, console: Console, freezer: FrozenDateTimeFactory) -> None:
+    freezer.move_to(at(2026, 11, 3, 23, 30))
+    entry = await _setup(hass)
+    assert hass.states.get(ON_SINCE).state == hass.states.get(LAST).state == "unknown"
+    console.answer = status(True)
+    await _advance(hass, freezer, entry, 0)
+    await _advance(hass, freezer, entry, 50)  # over midnight: still one session
+    assert hass.states.get(ON_SINCE).state == "2026-11-03T22:30:00+00:00"
+    assert hass.states.get(LAST).state == "unknown"
+    console.answer = status(False)
+    await _advance(hass, freezer, entry, 5)
+    assert hass.states.get(ON_SINCE).state == "unknown"
+    last = hass.states.get(LAST)
+    assert last.state == "55"
+    assert last.attributes["start"] == at(2026, 11, 3, 23, 30) and last.attributes["end"] == at(2026, 11, 4, 0, 25)
+    await _advance(hass, freezer, entry, 30)
+    assert hass.states.get(LAST).state == "55"
+
+
+@pytest.mark.parametrize(("away", "continues"), [(5, True), (30, False)])
+async def test_session_over_restart(
+    hass: HomeAssistant, console: Console, freezer: FrozenDateTimeFactory, away: int, continues: bool
+) -> None:
+    """A short restart does not end the session; after a longer one nobody knows what happened meanwhile."""
+    freezer.move_to(at(2026, 11, 3, 16, 0))
+    console.answer = status(True)
+    entry = await _setup(hass)
+    await _advance(hass, freezer, entry, 40)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.tick(timedelta(minutes=away))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    if continues:
+        assert hass.states.get(ON_SINCE).state == "2026-11-03T15:00:00+00:00"
+        assert hass.states.get(LAST).state == "unknown"
+    else:
+        assert hass.states.get(ON_SINCE).state == "2026-11-03T16:10:00+00:00"
+        assert hass.states.get(LAST).state == "40"
+
+
+async def test_daily_limit(hass: HomeAssistant, console: Console, freezer: FrozenDateTimeFactory) -> None:
+    """Counts down while the console is on, survives a restart, starts again at midnight."""
+    freezer.move_to(at(2026, 11, 3, 22, 0))
+    console.answer = status(True)
+    entry = await _setup(hass)
+    assert (hass.states.get(LIMIT).state, hass.states.get(LEFT).state) == ("0", "unknown")
+    assert hass.states.get(REACHED).state == "off"
+    await _advance(hass, freezer, entry, 20)
+    await hass.services.async_call("number", "set_value", {"entity_id": LIMIT, "value": 60}, blocking=True)
+    assert (hass.states.get(LIMIT).state, hass.states.get(LEFT).state) == ("60", "40")  # right away
+    await _advance(hass, freezer, entry, 45)
+    assert hass.states.get(LEFT).state == "0" and hass.states.get(REACHED).state == "on"
+    await hass.services.async_call("number", "set_value", {"entity_id": LIMIT, "value": 90}, blocking=True)
+    assert hass.states.get(LEFT).state == "25" and hass.states.get(REACHED).state == "off"
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (hass.states.get(LIMIT).state, hass.states.get(LEFT).state) == ("90", "25")
+    await _advance(hass, freezer, entry, 30)
+    assert hass.states.get(REACHED).state == "on"
+    await _advance(hass, freezer, entry, 35)  # 00:10
+    assert hass.states.get(LEFT).state == "80" and hass.states.get(REACHED).state == "off"

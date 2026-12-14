@@ -61,6 +61,11 @@ EARNED_URL = (
     "https://m.np.playstation.com/api/trophy/v1/users/{account_id}/npCommunicationIds/{np_id}/trophyGroups/all/trophies"
 )
 TITLE_TROPHIES_URL = "https://m.np.playstation.com/api/trophy/v1/npCommunicationIds/{np_id}/trophyGroups/all/trophies"
+# Trophy progress in one game, found by its title ID (the one in the presence), and the list of played games with
+# Sony's own play time: the same endpoints as PSNAWP's TrophyTitleIterator and User.title_stats
+TITLE_PROGRESS_URL = "https://m.np.playstation.com/api/trophy/v1/users/{account_id}/titles/trophyTitles"
+GAMES_URL = "https://m.np.playstation.com/api/gamelist/v2/users/{account_id}/titles"
+DURATION = re.compile(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.\d+)?S)?")
 # Online ID -> account ID for additional profiles (#3), the same legacy endpoint PSNAWP's User.from_online_id uses
 LOOKUP_URL = "https://us-prof.np.community.playstation.net/userProfile/v1/users/{online_id}/profile2"
 # PSN online IDs: 3 to 16 letters, digits, hyphens and underscores
@@ -254,9 +259,10 @@ class PSNClient:
     async def trophies(self, account_id: str | None = None) -> dict[str, Any]:
         return await self._get(TROPHY_URL.format(account_id=self._account(account_id)))
 
-    async def latest_trophy(self, account_id: str | None = None) -> dict[str, Any]:
-        """Most recently earned trophy, or {} if the account has none.
+    async def recent_trophies(self, account_id: str | None = None, since: str | None = None) -> list[dict[str, Any]]:
+        """The most recently earned trophy and those earned after `since` (Sony's timestamp), newest first.
 
+        Empty if the account has none. Several at once happen, e.g. the last trophy of a game with its platinum.
         Sony lists trophy titles newest update first, so the latest trophy sits in the first title. Three requests:
         the title list, the user's earned trophies in that title (time, rarity) and the title's texts (name, icon).
         """
@@ -264,29 +270,68 @@ class PSNClient:
         titles = await self._get(TITLES_URL.format(account_id=account), {"limit": "1", "offset": "0"})
         title = next(iter(titles.get("trophyTitles") or []), None)
         if not title or not title.get("npCommunicationId"):
-            return {}
+            return []
         np_id = str(title["npCommunicationId"])
         # PS5 titles use "trophy2", PS4/PS3/Vita titles "trophy"
         params = {"npServiceName": str(title.get("npServiceName") or "trophy2")}
         earned = await self._get(EARNED_URL.format(account_id=account, np_id=np_id), params)
         mine = [t for t in earned.get("trophies") or [] if t.get("earned") and t.get("earnedDateTime")]
         if not mine:
-            return {}
+            return []
         # ISO timestamps from Sony (all UTC, "Z") sort correctly as text
-        last = max(mine, key=lambda t: str(t["earnedDateTime"]))
+        mine.sort(key=lambda t: str(t["earnedDateTime"]), reverse=True)
+        recent = mine[:1] + [t for t in mine[1:] if since and str(t["earnedDateTime"]) > since]
         texts = await self._get(TITLE_TROPHIES_URL.format(np_id=np_id), params)
-        info: dict[str, Any] = next(
-            (t for t in texts.get("trophies") or [] if t.get("trophyId") == last.get("trophyId")), {}
-        )
+        infos: dict[Any, dict[str, Any]] = {t.get("trophyId"): t for t in texts.get("trophies") or []}
+        result = []
+        for trophy in recent:
+            info = infos.get(trophy.get("trophyId"), {})
+            result.append(
+                {
+                    "name": info.get("trophyName"),
+                    "description": info.get("trophyDetail"),
+                    "grade": trophy.get("trophyType") or info.get("trophyType"),
+                    "game": title.get("trophyTitleName"),
+                    "icon_url": info.get("trophyIconUrl"),
+                    "earned_at": trophy.get("earnedDateTime"),
+                    "rarity": _rate(trophy.get("trophyEarnedRate")),
+                }
+            )
+        return result
+
+    async def title_progress(self, title_id: str, account_id: str | None = None) -> dict[str, Any]:
+        """Trophy progress in one game, {} if it has no trophies (or the account never synced any)."""
+        url = TITLE_PROGRESS_URL.format(account_id=self._account(account_id))
+        try:
+            data = await self._get(url, {"npTitleIds": title_id})
+        except PSNNotVisibleError:
+            return {}
+        titles = [t for entry in data.get("titles") or [] for t in entry.get("trophyTitles") or []]
+        if not titles:
+            return {}
         return {
-            "name": info.get("trophyName"),
-            "description": info.get("trophyDetail"),
-            "grade": last.get("trophyType") or info.get("trophyType"),
-            "game": title.get("trophyTitleName"),
-            "icon_url": info.get("trophyIconUrl"),
-            "earned_at": last.get("earnedDateTime"),
-            "rarity": _rate(last.get("trophyEarnedRate")),
+            "game": titles[0].get("trophyTitleName"),
+            "progress": titles[0].get("progress"),
+            "earned": titles[0].get("earnedTrophies"),
+            "available": titles[0].get("definedTrophies"),
         }
+
+    async def games(self, account_id: str | None = None) -> dict[str, Any]:
+        """Played PS4/PS5 games with Sony's total play time, most recently played first (up to 200)."""
+        data = await self._get(GAMES_URL.format(account_id=self._account(account_id)), {"limit": "200", "offset": "0"})
+        titles = [
+            {
+                "title_id": t.get("titleId"),
+                "name": t.get("localizedName") or t.get("name"),
+                "seconds": duration_seconds(t.get("playDuration")),
+                "play_count": t.get("playCount"),
+                "first_played": t.get("firstPlayedDateTime"),
+                "last_played": t.get("lastPlayedDateTime"),
+            }
+            for t in data.get("titles") or []
+        ]
+        titles.sort(key=lambda t: str(t["last_played"] or ""), reverse=True)
+        return {"titles": titles}
 
     async def profile(self, account_id: str | None = None) -> dict[str, Any]:
         data = await self._get(PROFILE_URL.format(account_id=self._account(account_id)))
@@ -312,6 +357,15 @@ def text_language(language: str) -> str:
     lang = (language or "en").replace("_", "-")
     primary = lang.split("-")[0].lower()
     return f"{lang},{primary};q=0.9,en;q=0.8" if primary != "en" else f"{lang},en;q=0.9"
+
+
+def duration_seconds(value: Any) -> int | None:
+    """Sony's play time ("PT228H56M33S") in seconds."""
+    match = DURATION.fullmatch(str(value or ""))
+    if not match or not any(match.groups()):
+        return None
+    days, hours, mins, secs = (int(part or 0) for part in match.groups())
+    return ((days * 24 + hours) * 60 + mins) * 60 + secs
 
 
 def _rate(value: Any) -> float | None:

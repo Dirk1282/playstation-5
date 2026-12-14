@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .cloud import PSNCoordinator, PSNData, PSNProfile
 from .const import DOMAIN
 from .coordinator import PS5Coordinator
+from .playtime import PlayTimeTracker
 
 _MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
@@ -103,6 +104,24 @@ def profile_device_info(coordinator: PS5Coordinator, profile: PSNProfile) -> Dev
 def profile_unique_id(coordinator: PS5Coordinator, profile: PSNProfile, key: str) -> str:
     mac = coordinator.config_entry.unique_id or coordinator.config_entry.entry_id
     return f"{mac}_psn_{profile.account_id}_{key}"
+
+
+class PlayTimeEntity(PS5Entity):
+    """Value of a play time counter: the console's, or an additional profile's on that profile's device (#3)."""
+
+    def __init__(self, coordinator: PS5Coordinator, tracker: PlayTimeTracker, key: str) -> None:
+        super().__init__(coordinator, key)
+        self._tracker = tracker
+        if tracker.profile is not None:
+            self._attr_unique_id = profile_unique_id(coordinator, tracker.profile, key)
+            self._attr_device_info = profile_device_info(coordinator, tracker.profile)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._tracker.async_add_listener(self.async_write_ha_state))
+
+    def _handle_coordinator_update(self) -> None:
+        """The tracker counts first and then updates this entity, so the poll itself has nothing to write."""
 
 
 class PSNEntity(CoordinatorEntity[PSNCoordinator]):

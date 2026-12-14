@@ -1,0 +1,135 @@
+blueprint:
+  name: "PS5: daily play time limit"
+  description: >-
+    Warns before the daily limit is used up and puts the PS5 into rest mode once it is. Set the limit itself with the
+    number "Daily play time limit" of the console or of a PSN profile. Switching the console on again on the same day
+    puts it back to rest mode after the same grace period.
+  domain: automation
+  author: SH1FT-W
+  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/daily_limit.yaml
+  homeassistant:
+    min_version: 2026.9.0
+  input:
+    power:
+      name: PS5 power switch
+      description: The switch "Power" of the console.
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain: switch
+    playing:
+      name: Who the limit is for
+      description: >-
+        For the console as a whole its switch "Power" once more. For a PSN profile its binary sensor "On this PS5",
+        then the PS5 is only switched off while that profile is on it.
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain:
+              - switch
+              - binary_sensor
+    remaining:
+      name: Play time left today
+      description: The sensor of the same device (console or PSN profile).
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain: sensor
+            device_class: duration
+    limit_reached:
+      name: Daily limit reached
+      description: The binary sensor of the same device (console or PSN profile).
+      selector:
+        entity:
+          filter:
+            integration: ps5
+            domain: binary_sensor
+    warn_minutes:
+      name: Warn before the end
+      description: The warning runs once this much time is left.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 60
+          unit_of_measurement: min
+    warn_actions:
+      name: Warning
+      description: 'For example a message or an announcement. The variable "left" holds the minutes left.'
+      default: []
+      selector:
+        action:
+    limit_actions:
+      name: When the limit is reached
+      description: For example a last announcement, right before the grace period.
+      default: []
+      selector:
+        action:
+    grace:
+      name: Grace period
+      description: Time to save the game before the PS5 goes to rest mode.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 30
+          unit_of_measurement: min
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+variables:
+  remaining: !input remaining
+  warn_minutes: !input warn_minutes
+  left: "{{ states(remaining) | int(0) }}"
+
+triggers:
+  - trigger: template
+    value_template: "{{ 0 < states(remaining) | int(0) <= warn_minutes | int }}"
+    id: "warn"
+  - trigger: state
+    entity_id: !input limit_reached
+    to: "on"
+    id: "reached"
+  - trigger: state
+    entity_id: !input playing
+    to: "on"
+    id: "reached"
+
+trigger_variables:
+  remaining: !input remaining
+  warn_minutes: !input warn_minutes
+
+conditions:
+  - condition: state
+    entity_id: !input playing
+    state: "on"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: "warn"
+        sequence: !input warn_actions
+      - conditions:
+          - condition: state
+            entity_id: !input limit_reached
+            state: "on"
+        sequence:
+          - sequence: !input limit_actions
+          - delay:
+              minutes: !input grace
+          # The limit may have been raised and the player may have stopped in the meantime
+          - condition: state
+            entity_id: !input limit_reached
+            state: "on"
+          - condition: state
+            entity_id: !input playing
+            state: "on"
+          - action: switch.turn_off
+            target:
+              entity_id: !input power

@@ -25,10 +25,13 @@ The PS5 does not tell the local network which game is running. If you want the g
 |:--|:--:|:--:|
 | On, rest mode or off, every 5 seconds | ✓ | ✓ |
 | Wake up (about 5 seconds) and rest mode | ✓ | ✓ |
-| Play time today and this week | ✓ | ✓ |
+| Play time today, this week and this month, sessions | ✓ | ✓ |
+| Daily limit with time left | ✓ | ✓ |
 | System software update available | ✓ | ✓ |
 | Current game with cover | | ✓ |
-| Play time per game | | ✓ |
+| Who is playing | | ✓ |
+| Play time per game, also Sony's total | | ✓ |
+| Event for every new trophy, progress in the game | | ✓ |
 | Trophies, online status, PS Plus, avatar | | ✓ |
 | More PSN profiles (family, friends via Remote Play) | | ✓ |
 
@@ -66,20 +69,27 @@ IDs for a console named "PlayStation 5". Names are in English and German.
 | `media_player.playstation_5` | Playing (with game and cover), on or off. Switches on and off. |
 | `switch.playstation_5_power` | On = running, off = rest mode. The one for automations. |
 | `sensor.playstation_5_status` | On, rest mode or off. A console that does not answer three times in a row (about 15 to 20 seconds) counts as off, never as an error. |
-| `sensor.playstation_5_play_time_today`<br>`sensor.playstation_5_play_time_this_week` | Minutes the console was on. Today from midnight, the week from Monday. Kept across restarts. |
+| `sensor.playstation_5_play_time_today`<br>`sensor.playstation_5_play_time_this_week`<br>`sensor.playstation_5_play_time_this_month` | Minutes the console was on. Today from midnight, the week from Monday, the month from the 1st. Kept across restarts. |
+| `sensor.playstation_5_on_since`<br>`sensor.playstation_5_last_session` | When the console was switched on, and how many minutes it was on the last time (attributes `start`, `end`). A Home Assistant restart of up to 10 minutes does not end a session. |
+| `number.playstation_5_daily_play_time_limit` | Daily limit in minutes, 0 = none. Only a value: [a blueprint](#blueprints) or your own automation switches off. |
+| `sensor.playstation_5_play_time_left_today`<br>`binary_sensor.playstation_5_daily_limit_reached` | What is left of the limit (unknown without one), and whether it is used up. |
 | `update.playstation_5_system_software` | Installed version against Sony's latest, with release notes. |
 
 <details>
-<summary>With the PSN login (13 more)</summary>
+<summary>With the PSN login (20 entities)</summary>
 
 | Entity | Shows |
 |:--|:--|
-| `sensor.playstation_5_game` | Current game, attribute `title_id` |
+| `sensor.playstation_5_active_player` | Who is playing: you or one of [your added profiles](#profiles). Attributes `game` and `players` (everybody PSN shows on a PS5). |
+| `sensor.playstation_5_game` | Current game, attribute `title_id`. The game of the active player, so also that of an added profile. |
 | `sensor.playstation_5_play_time_in_game_today` | Minutes in a game today, attribute `games` per game |
 | `sensor.playstation_5_online_status`, `_last_online`, `_online_id` | Your PSN profile |
 | `sensor.playstation_5_trophy_level`, `_trophy_level_progress` | Trophy level |
 | `sensor.playstation_5_platinum_trophies`, `_gold_`, `_silver_`, `_bronze_trophies` | Trophy counts |
 | `sensor.playstation_5_latest_trophy` | Latest earned trophy, attributes `description`, `grade`, `game`, `icon_url`, `earned_at`, `rarity` (earned rate in %) |
+| `event.playstation_5_trophy_earned` | One event per new trophy. Event type is the grade (`platinum`, `gold`, `silver`, `bronze`), attributes `name`, `description`, `game`, `icon_url`, `earned_at`, `rarity`. About a minute after earning it, as soon as the console has synced it with PSN. |
+| `sensor.playstation_5_trophy_progress_in_game` | Trophy progress in the current game (else the last played one) in %, attributes `game`, `earned`, `available` |
+| `sensor.playstation_5_total_play_time_in_game` | Sony's own total in hours for the current game (else the last played one), attributes `game`, `play_count`, `first_played`, `last_played` and `games` (the ten last played). Read every 15 minutes. |
 | `sensor.playstation_5_psn_login_expires` | When the current login token runs out |
 | `binary_sensor.playstation_5_playstation_plus` | PS Plus active |
 | `image.playstation_5_game_cover`, `image.playstation_5_avatar` | Cover and avatar |
@@ -91,19 +101,21 @@ IDs for a console named "PlayStation 5". Names are in English and German.
 
 Children with their own accounts or friends who play via Remote Play: add each profile under **Settings > Devices & services > PlayStation 5 > Add PSN profile** with its online ID. It needs the PSN login of the console (see above), and the profile is read with that login, so no second NPSSO.
 
-Each profile gets its own device next to the console with online status, last online, game (with `platform` and cover), trophy level and counts, latest trophy, avatar, and:
+Each profile gets its own device next to the console with online status, last online, game (with `platform` and cover), trophy level and counts, latest trophy, trophy event, trophy progress and total play time in the game, avatar, and:
 
 | Entity | Shows |
 |:--|:--|
 | `binary_sensor.<profile>_on_this_ps5` | The profile is online on a PS5 (or plays a game there) while this console is on |
-| `sensor.<profile>_play_time_today`<br>`sensor.<profile>_play_time_this_week` | Minutes counted by that same rule, attributes `in_game` and `games` per game. Same reset and restart rules as the console's play time. |
+| `sensor.<profile>_play_time_today`<br>`sensor.<profile>_play_time_this_week`<br>`sensor.<profile>_play_time_this_month` | Minutes counted by that same rule, attributes `in_game` and `games` per game. Same reset and restart rules as the console's play time. |
+| `number.<profile>_daily_play_time_limit`<br>`sensor.<profile>_play_time_left_today`<br>`binary_sensor.<profile>_daily_limit_reached` | A daily limit of its own for each profile |
 
 What Sony shows decides what you get:
 
 - **The console's account and the profile must be PSN friends,** and the profile's privacy settings must let friends see its online status and trophies (on the PS5: **Settings > Users and Accounts > Privacy**). For a child account, set it in the family settings.
 - What Sony hides stays **unavailable** in Home Assistant. The log says once which part is hidden, and again once it is visible. No repair, nothing else stops.
 - PSN does not say which PS5 a profile is on. A friend on their own PS5 counts as "on this PS5" while yours happens to be on too. With "appear offline" a profile only counts while it plays a game.
-- Each profile adds one request a minute (presence) and a few every 15 minutes (trophies, profile; the latest trophy only when the counts change).
+- The console's active player, game and cover follow a profile only while your own account is not on a PS5. With several profiles, one that plays a game comes first. So a friend at home on their own PS5 can show up as active player while your console is on and you are not signed in.
+- Each profile adds one request a minute (presence), one more while it plays (trophy counts) and a few every 15 minutes (trophies, profile, played games; the latest trophy and the progress only when something changed).
 - Remove a profile with the three dots on its entry. Its device, entities and play time go with it.
 
 <a id="wake-from-fully-off"></a>
@@ -116,36 +128,51 @@ Sony's wake-up over the network only reaches a console in rest mode. If somethin
 - If the wake entity is unavailable or was deleted, switching on fails with a message that names it.
 - This integration does not use Bluetooth itself. Empty the field to go back to rest mode only.
 
-<a id="examples"></a>
-## Examples
+<a id="examples"></a><a id="blueprints"></a>
+## Blueprints and examples
 
-Switch the TV to the console's input when the PS5 starts:
+Ready-made automations: import one, pick your entities, done.
 
-```yaml
-triggers:
-  - trigger: state
-    entity_id: switch.playstation_5_power
-    to: "on"
-actions:
-  - action: media_player.select_source
-    target:
-      entity_id: media_player.living_room_tv
-    data:
-      source: HDMI 2
-```
+| Blueprint | Does | |
+|:--|:--|:--|
+| TV input | Switches the TV on and to the console when the PS5 starts; actions of your choice when it stops, only while the TV still shows it | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Ftv_input.yaml) |
+| Daily limit | Warns before the limit is used up, then rest mode after a grace period. For the console or for one profile. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fdaily_limit.yaml) |
+| Bedtime | Warning, rest mode at bedtime, and it stays off until the morning. Days of your choice. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fbedtime.yaml) |
 
 <details>
-<summary>Rest mode after two hours a day</summary>
+<summary>Announce a platinum trophy</summary>
 
 ```yaml
 triggers:
-  - trigger: numeric_state
-    entity_id: sensor.playstation_5_play_time_today
-    above: 120
-actions:
-  - action: switch.turn_off
+  - trigger: event.received
     target:
-      entity_id: switch.playstation_5_power
+      entity_id: event.playstation_5_trophy_earned
+    options:
+      event_type:
+        - platinum
+actions:
+  - action: notify.persistent_notification
+    data:
+      title: Platinum!
+      message: >-
+        {{ trigger.to_state.attributes.name }} in {{ trigger.to_state.attributes.game }}
+```
+
+</details>
+
+<details>
+<summary>A longer limit at the weekend</summary>
+
+```yaml
+triggers:
+  - trigger: time
+    at: "00:00:00"
+actions:
+  - action: number.set_value
+    target:
+      entity_id: number.playstation_5_daily_play_time_limit
+    data:
+      value: "{{ 180 if now().weekday() >= 5 else 60 }}"
 ```
 
 </details>
@@ -199,7 +226,7 @@ When you open an [issue](https://github.com/SH1FT-W/playstation-5/issues), attac
 |:--|:--|:--|
 | DDP, UDP 9302 | Status and wake-up, like the PS App at home | every 5 seconds |
 | Remote Play, TCP 9295 | Pairing once, then a short session that only sends rest mode | when switching off |
-| PSN (optional) | Game, trophies, profile; per added profile its presence | every minute |
+| PSN (optional) | Presence and game, trophy counts while playing; the rest every 15 minutes. Per account. | every minute |
 | Sony's update page | Latest system software | every 6 hours |
 
 The Remote Play handshake is re-implemented after [pyremoteplay](https://github.com/ktnrg45/pyremoteplay) by ktnrg45, and the key tables in `keys.py` are taken from it; pyremoteplay builds on [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki). The PSN sign-in uses the same public PS App client parameters as [PSNAWP](https://github.com/isFakeAccount/psnawp). Thanks for the groundwork. Details in [`NOTICE`](NOTICE), protocol notes in [`CLAUDE.md`](CLAUDE.md) (German).

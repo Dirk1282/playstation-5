@@ -1,6 +1,8 @@
 """Optionaler PSN-Cloud-Teil: Präsenz (laufendes Spiel, Online-Status) jede Minute, Trophäen/Profil alle 15 Minuten.
 
-The latest trophy (three more requests) is only fetched when the trophy counts changed since the last fetch.
+While an account plays a game its trophy counts come every minute, so a new trophy (event, latest trophy) shows up
+quickly. The latest trophy (three more requests) is only fetched when the trophy counts changed since the last fetch,
+the trophy progress in a game (one request) when the game or the counts changed.
 Additional PSN profiles (#3, config subentries) are read the same way with the owner's token, in the same round:
 presence every minute, trophies and profile every 15th round. What Sony does not show for a profile (not friends,
 privacy settings) only makes that profile's matching entities unavailable and is logged once per change.
@@ -66,6 +68,8 @@ WARN_BEFORE_RETRYING = 24 * 3600
 RENEW_RETRY = 15 * 60
 # So many failed rounds in a row (one a minute) until the last values no longer count
 FAILED_ROUNDS = 3
+# Look again so many times when the trophy counts changed but the list shows nothing new
+LATEST_RETRIES = 2
 SSO_URL = "https://ca.account.sony.com/api/v1/ssocookie"
 
 
@@ -99,6 +103,7 @@ def issue_id(entry_id: str) -> str:
 PART_PRESENCE = "presence"
 PART_TROPHIES = "trophies"
 PART_PROFILE = "profile"
+PART_GAMES = "games"
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +128,10 @@ def live_profiles(entry: PS5ConfigEntry, profiles: list[PSNProfile]) -> list[PSN
     return [profile for profile in profiles if profile.subentry_id in entry.subentries]
 
 
+def cover_url(game: dict[str, Any]) -> str | None:
+    return game.get("conceptIconUrl") or game.get("npTitleIconUrl") or None
+
+
 @dataclass(slots=True)
 class PSNData:
     presence: dict[str, Any] = field(default_factory=dict)
@@ -131,6 +140,16 @@ class PSNData:
     # Most recently earned trophy and the trophy counts it was fetched for (only fetched again when they change)
     latest_trophy: dict[str, Any] = field(default_factory=dict)
     latest_for: dict[str, Any] | None = None
+    # Trophies earned since the fetch before, oldest first: only in the round that found them (trophy event)
+    new_trophies: list[dict[str, Any]] = field(default_factory=list)
+    # Fetches in a row that found nothing new although the counts changed
+    latest_misses: int = 0
+    # Played games with Sony's total play time (PSNClient.games)
+    games: dict[str, Any] = field(default_factory=dict)
+    # Trophy progress in the running (else last played) game, and the title ID and counts it was fetched for
+    title_progress: dict[str, Any] = field(default_factory=dict)
+    progress_for: tuple[str, dict[str, Any]] | None = None
+    progress_failed: bool = False
     # Owner's data only: the additional profiles by account ID, each in the same shape (#3)
     profiles: dict[str, PSNData] = field(default_factory=dict)
     # Additional profile only: parts Sony refuses to show
@@ -155,6 +174,22 @@ class PSNData:
         return dict(titles[0]) if titles else {}
 
     @property
+    def game_stats(self) -> dict[str, Any]:
+        """Sony's statistics of the running game, or of the last played one while none is running."""
+        titles: list[dict[str, Any]] = self.games.get("titles") or []
+        if not (game := self.game):
+            return titles[0] if titles else {}
+        by_id = [t for t in titles if t["title_id"] and t["title_id"] == game.get("npTitleId")]
+        by_name = [t for t in titles if t["name"] and t["name"] == game.get("titleName")]
+        return next(iter(by_id or by_name), {})
+
+    @property
+    def title_id(self) -> str | None:
+        """Title ID of the running game, or of the last played one."""
+        title_id = self.game.get("npTitleId") if self.game else self.game_stats.get("title_id")
+        return str(title_id) if title_id else None
+
+    @property
     def platform(self) -> str | None:
         return (self.presence.get("primaryPlatformInfo") or {}).get("platform")
 
@@ -174,8 +209,7 @@ class PSNData:
 
     @property
     def cover_url(self) -> str | None:
-        game = self.game
-        return game.get("conceptIconUrl") or game.get("npTitleIconUrl") or None
+        return cover_url(self.game)
 
     @property
     def avatar_url(self) -> str | None:
@@ -183,6 +217,14 @@ class PSNData:
         order = {"xl": 0, "l": 1, "m": 2, "s": 3}
         best = min(avatars, key=lambda a: order.get(str(a.get("size", "")).lower(), 9), default=None)
         return best.get("url") if best else None
+
+
+@dataclass(frozen=True, slots=True)
+class Player:
+    """Somebody who is on a PS5 according to PSN: the owner or an additional profile."""
+
+    name: str
+    data: PSNData
 
 
 class PSNCoordinator(DataUpdateCoordinator[PSNData]):
@@ -209,6 +251,31 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         self._renew_not_before: float | None = None
         # Failed rounds in a row
         self._failures = 0
+
+    @property
+    def players(self) -> list[Player]:
+        """Who is on a PS5 according to PSN, the most likely player of this console first.
+
+        PSN does not say which PS5. The owner comes first (it is their console), then profiles in a game, then
+        profiles in the menu. Whether this console is on has to be checked by the caller.
+        """
+        if self.data is None or not self.last_update_success:
+            return []
+        players = []
+        for profile in self.profiles:
+            data = self.data.profiles.get(profile.account_id)
+            if data is not None and not data.failed and data.on_ps5:
+                players.append(Player(profile.title, data))
+        players.sort(key=lambda player: not player.data.playing_on_ps5)
+        if self.data.on_ps5:
+            players.insert(0, Player(str(self.data.profile.get("onlineId") or self._entry.title), self.data))
+        return players
+
+    @property
+    def console_game(self) -> dict[str, Any]:
+        """The game of the most likely player, {} if none is running."""
+        players = self.players
+        return players[0].data.game if players and players[0].data.playing_on_ps5 else {}
 
     @callback
     def _save_token(self, token: dict[str, Any]) -> None:
@@ -287,15 +354,33 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
             if account_id is None:
                 raise  # the owner's own data: a real error as before
             data.hidden.add(PART_PRESENCE)
-        data.trophies = await self._slow_part(data, old, PART_TROPHIES, self.client.trophies, account_id, slow=slow)
-        data.profile = await self._slow_part(data, old, PART_PROFILE, self.client.profile, account_id, slow=slow)
+        trophies_due = self._due(old, PART_TROPHIES, slow=slow, often=bool(data.game))
+        for part, request, due in (
+            (PART_TROPHIES, self.client.trophies, trophies_due),
+            (PART_PROFILE, self.client.profile, self._due(old, PART_PROFILE, slow=slow)),
+            (PART_GAMES, self.client.games, self._due(old, PART_GAMES, slow=slow)),
+        ):
+            setattr(data, part, await self._slow_part(data, old, part, request, account_id, due=due))
         if PART_TROPHIES in data.part_failures:
             if old is not None:
                 data.latest_trophy, data.latest_for = old.latest_trophy, old.latest_for
         elif PART_TROPHIES not in data.hidden:
-            fetched = old is None or slow or PART_TROPHIES in old.part_failures
-            await self._async_latest_trophy(data, old, slow=fetched, account_id=account_id)
+            await self._async_latest_trophy(data, old, slow=trophies_due, account_id=account_id)
+        if PART_TROPHIES not in data.hidden:
+            await self._async_title_progress(data, old, slow=slow, account_id=account_id)
         return data
+
+    @staticmethod
+    def _due(old: PSNData | None, part: str, *, slow: bool, often: bool = False) -> bool:
+        """Whether a part is fetched in this round: in slow rounds, and every minute
+
+        - with `often` (trophies while a game runs), unless the profile hides the part,
+        - after a failure, but not for ever: from FAILED_ROUNDS on only in slow rounds.
+        """
+        if old is None or slow:
+            return True
+        failures = old.part_failures.get(part, 0)
+        return 0 < failures < FAILED_ROUNDS or (often and not failures and part not in old.hidden)
 
     async def _slow_part(
         self,
@@ -305,16 +390,18 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         request: Callable[[str | None], Awaitable[dict[str, Any]]],
         account_id: str | None,
         *,
-        slow: bool,
+        due: bool,
     ) -> dict[str, Any]:
-        """Trophies or profile: fetched in a slow round or after a failure, otherwise the old values stay.
+        """Trophies, profile or games: fetched when due, otherwise the old values stay.
 
         A failure only counts for this part. Sony refusing it hides the part of an additional profile.
         """
         before: dict[str, Any] = getattr(old, part) if old is not None else {}
         failures = old.part_failures.get(part, 0) if old is not None else 0
-        if old is not None and not slow and not failures:
+        if old is not None and not due:
             data.hidden |= old.hidden & {part}
+            if failures:
+                data.part_failures[part] = failures
             return before
         try:
             result = await request(account_id)
@@ -348,7 +435,11 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         except PSNError as err:
             _LOGGER.debug("PSN profile %s not available, retrying next round: %s", profile.title, err)
             # Keep the last values; the entities show unavailable once too many rounds in a row failed
-            return replace(old, failures=old.failures + 1) if old is not None else PSNData(failures=FAILED_ROUNDS)
+            return (
+                replace(old, failures=old.failures + 1, new_trophies=[])
+                if old is not None
+                else PSNData(failures=FAILED_ROUNDS)
+            )
         self._log_hidden(profile, old.hidden if old is not None else set(), data.hidden)
         return data
 
@@ -379,8 +470,13 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         if old is not None and (not slow or old.latest_for == counts):
             data.latest_trophy, data.latest_for = old.latest_trophy, old.latest_for
             return
+        # Known from before: everything earned after it is new. An account without any trophy so far has no such
+        # time, then only the newest one is reported. After a start nothing is new, whatever was earned meanwhile.
+        misses = old.latest_misses if old is not None else 0
+        known = old is not None and (bool(old.latest_trophy) or old.latest_for is not None or misses > 0)
+        since = str(old.latest_trophy.get("earned_at") or "") if old is not None else ""
         try:
-            data.latest_trophy = await self.client.latest_trophy(account_id)
+            recent = await self.client.recent_trophies(account_id, since or None)
         except PSNTokenError:
             raise
         except PSNError as err:
@@ -389,7 +485,40 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
             if old is not None:
                 data.latest_trophy = old.latest_trophy
             return
+        data.latest_trophy = recent[0] if recent else {}
+        if old is not None and since and str(data.latest_trophy.get("earned_at") or "") <= since:
+            # Sony has another game on top (e.g. new trophies were added to it): the known one is still the latest
+            data.latest_trophy = old.latest_trophy
+        if known:
+            data.new_trophies = [t for t in reversed(recent) if str(t["earned_at"]) > since]
+            if not data.new_trophies and misses < LATEST_RETRIES:
+                # Sony counted a trophy that its list does not show yet: look again in the next trophy round
+                data.latest_misses = misses + 1
+                return
         data.latest_for = counts
+
+    async def _async_title_progress(
+        self, data: PSNData, old: PSNData | None, *, slow: bool, account_id: str | None
+    ) -> None:
+        """Trophy progress in the running or last played game, only fetched when the game or the counts changed."""
+        if (title_id := data.title_id) is None:
+            return
+        key = (title_id, dict(data.trophies.get("earnedTrophies") or {}))
+        same = old is not None and old.progress_for is not None and old.progress_for[0] == title_id
+        if old is not None and old.progress_for == key and not (slow and old.progress_failed):
+            data.title_progress, data.progress_failed = old.title_progress, old.progress_failed
+            data.progress_for = key
+            return
+        data.progress_for = key
+        try:
+            data.title_progress = await self.client.title_progress(title_id, account_id)
+        except PSNTokenError:
+            raise
+        except PSNError as err:
+            _LOGGER.debug("Trophy progress not available, retrying in the next trophy round: %s", err)
+            data.progress_failed = True
+            if old is not None and same:
+                data.title_progress = old.title_progress
 
     async def _async_update_data(self) -> PSNData:
         await self._async_renew()

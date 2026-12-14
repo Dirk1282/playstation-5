@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **New:** Sensor "Active player": who is on the console, your own account or an added PSN profile. Game, cover, media
+  player and the play time per game of the console now follow that player. Before, they stayed empty when somebody
+  else than the console's account was playing.
+- **New:** Daily limit for the console and for each added profile: a number to set it (0 = none), the sensor "Play time
+  left today" and the binary sensor "Daily limit reached". Nothing is switched off by itself, see the blueprints.
+- **New:** Blueprints: TV input, daily limit (warning, grace period, rest mode) and bedtime.
+- **New:** Event "Trophy earned" for each new trophy, with the grade as event type. While a game runs, the trophy counts
+  are read every minute instead of every 15 minutes, so the event and "Latest trophy" follow quickly.
+- **New:** Sensor "Total play time in game": Sony's own hours in the running or last played game, with the ten last
+  played games as attribute.
+- **New:** Sensor "Trophy progress in game" in percent.
+- **New:** Sensors "Play time this month", "On since" and "Last session".
+- **Changed:** If Sony's trophy or profile service is down for longer, it is only asked every 15 minutes.
 - **Fix:** A problem at Sony no longer looks like a rejected NPSSO token. Outages, blocks and rate limits (HTTP 403,
   429, 5xx) are retried every 15 minutes with the stored token; a repair asks for a new one when Sony really rejects
   it, or on the last day before the login expires if Sony could not be reached until then.

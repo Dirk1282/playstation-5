@@ -181,6 +181,35 @@
             "name": "Spiele"
           }
         }
+      },
+      "active_player": {
+        "name": "Aktiver Spieler"
+      },
+      "playtime_month": {
+        "name": "Spielzeit diesen Monat",
+        "state_attributes": {
+          "games": {
+            "name": "Spiele"
+          },
+          "in_game": {
+            "name": "Im Spiel"
+          }
+        }
+      },
+      "playtime_remaining": {
+        "name": "Restzeit heute"
+      },
+      "on_since": {
+        "name": "An seit"
+      },
+      "last_session": {
+        "name": "Letzte Sitzung"
+      },
+      "game_total": {
+        "name": "Gesamtspielzeit im Spiel"
+      },
+      "game_progress": {
+        "name": "Trophäen-Fortschritt im Spiel"
       }
     },
     "binary_sensor": {
@@ -189,6 +218,9 @@
       },
       "on_console": {
         "name": "An dieser PS5"
+      },
+      "limit_reached": {
+        "name": "Tageslimit erreicht"
       }
     },
     "image": {
@@ -202,6 +234,26 @@
     "update": {
       "firmware": {
         "name": "Systemsoftware"
+      }
+    },
+    "number": {
+      "daily_limit": {
+        "name": "Tageslimit Spielzeit"
+      }
+    },
+    "event": {
+      "trophy": {
+        "name": "Trophäe verdient",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "platinum": "Platin",
+              "gold": "Gold",
+              "silver": "Silber",
+              "bronze": "Bronze"
+            }
+          }
+        }
       }
     }
   },

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import aiohttp
 from aiohttp import web
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import aiohttp_client, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -20,7 +20,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
 from custom_components.ps5 import psn
-from custom_components.ps5.cloud import FAILED_ROUNDS, PSNCoordinator, async_exchange_npsso, issue_id
+from custom_components.ps5.cloud import FAILED_ROUNDS, LATEST_RETRIES, PSNCoordinator, async_exchange_npsso, issue_id
 from custom_components.ps5.const import DOMAIN
 from custom_components.ps5.firmware import INFO_URL, FirmwareCoordinator, local_version, parse_info_page
 
@@ -104,6 +104,46 @@ TITLE_TROPHIES = {
         },
     ]
 }
+GAMES = {
+    "titles": [
+        {  # last played, but not first in the list
+            "titleId": "PPSA28000_00",
+            "name": "EA SPORTS FC 26",
+            "localizedName": "EA SPORTS FC 26",
+            "playCount": 61,
+            "playDuration": "PT102H30M",
+            "firstPlayedDateTime": "2026-09-26T17:00:00.000Z",
+            "lastPlayedDateTime": "2026-11-28T21:00:00.000Z",
+        },
+        {
+            "titleId": "PPSA01325_00",
+            "name": "ASTRO BOT",
+            "playCount": 12,
+            "playDuration": "PT15H20M30S",
+            "firstPlayedDateTime": "2026-10-01T10:00:00.000Z",
+            "lastPlayedDateTime": "2026-11-30T19:00:00.000Z",
+        },
+        {"titleId": "CUSA00000_00", "name": "Demo", "playCount": 1, "playDuration": None},
+    ],
+    "totalItemCount": 3,
+}
+PROGRESS = {
+    "titles": [
+        {
+            "npTitleId": "PPSA28000_00",
+            "trophyTitles": [
+                {
+                    "npCommunicationId": NP_ID,
+                    "trophyTitleName": "EA SPORTS FC 26",
+                    "progress": 38,
+                    "earnedTrophies": {"platinum": 0, "gold": 1, "silver": 5, "bronze": 12},
+                    "definedTrophies": {"platinum": 1, "gold": 3, "silver": 14, "bronze": 25},
+                }
+            ],
+        }
+    ]
+}
+MENU = {"basicPresence": {**PRESENCE["basicPresence"], "gameTitleInfoList": []}}
 INFO_PAGE = (
     "<html><h2>Neueste Updates</h2><p>Version: 26.06-14.20.00</p><p>Wir haben die Stabilität verbessert.</p>"
     "<h3>Frühere Systemsoftware-Updates</h3><p>Version: 26.06-14.10.00</p><p>Alt.</p></html>"
@@ -131,6 +171,8 @@ def mock_psn(
     mock.get(psn.TITLES_URL.format(account_id=ACCOUNT), status=titles_status, json=TITLES if titles is None else titles)
     mock.get(psn.EARNED_URL.format(account_id=ACCOUNT, np_id=NP_ID), json=EARNED)
     mock.get(psn.TITLE_TROPHIES_URL.format(np_id=NP_ID), json=TITLE_TROPHIES)
+    mock.get(psn.GAMES_URL.format(account_id=ACCOUNT), json=GAMES)
+    mock.get(psn.TITLE_PROGRESS_URL.format(account_id=ACCOUNT), json=PROGRESS)
     mock.get(INFO_URL.format(locale="en-us"), text=INFO_PAGE)
     mock.get("https://image.api.playstation.com/fc26.png", content=b"png")
 
@@ -254,6 +296,11 @@ async def test_expiring_soon_warns(hass: HomeAssistant, console: Console, aiocli
 
 
 NPSSO_DATA = {**CLOUD_DATA, "psn_npsso": "gespeichert"}
+
+
+def _calls(mock: AiohttpClientMocker, url: str) -> int:
+    url = url.format(account_id=ACCOUNT)
+    return sum(1 for call in mock.mock_calls if str(call[1]).split("?")[0] == url)
 
 
 def _authorize_calls(mock: AiohttpClientMocker) -> int:
@@ -430,6 +477,11 @@ async def test_trophies_down_keeps_game(
         assert log.warning.call_count == 1
     assert hass.states.get("sensor.ps5_123_trophy_level").state == "unavailable"
     assert hass.states.get("sensor.ps5_123_game").state == "EA SPORTS FC 26"
+    mock_psn(aioclient_mock)
+    await coordinator.async_refresh()  # down for longer: no request every minute any more
+    assert _calls(aioclient_mock, psn.TROPHY_URL) == 0
+    assert hass.states.get("sensor.ps5_123_trophy_level").state == "unavailable"
+    coordinator._round = 0
     await coordinator.async_refresh()
     assert hass.states.get("sensor.ps5_123_latest_trophy").state == "Welcome to the Coast"
 
@@ -652,7 +704,7 @@ async def test_latest_trophy_only_when_counts_change(
     hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """The three extra requests run only in a trophy round whose counts differ from the last fetch."""
-    mock_psn(aioclient_mock)
+    mock_psn(aioclient_mock, presence=MENU)
     entry = await _setup(hass)
     coordinator = entry.runtime_data.psn
     assert _title_calls(aioclient_mock) == 1
@@ -661,7 +713,7 @@ async def test_latest_trophy_only_when_counts_change(
     await coordinator.async_refresh()  # trophy round, same counts
     assert _title_calls(aioclient_mock) == 1
     more = {**TROPHIES, "earnedTrophies": {**TROPHIES["earnedTrophies"], "gold": 81}}
-    mock_psn(aioclient_mock, trophies=more)
+    mock_psn(aioclient_mock, presence=MENU, trophies=more)
     coordinator._round = 0
     await coordinator.async_refresh()
     assert _title_calls(aioclient_mock) == 1  # counts changed → fetched again (calls were cleared)
@@ -672,17 +724,220 @@ async def test_latest_trophy_failure_keeps_rest(
     hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """Sony failing on the trophy list leaves the other values alone; the next trophy round tries again."""
-    mock_psn(aioclient_mock, titles_status=500)
+    mock_psn(aioclient_mock, presence=MENU, titles_status=500)
     entry = await _setup(hass)
     assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
     assert hass.states.get("sensor.ps5_123_latest_trophy").state == "unknown"
     coordinator = entry.runtime_data.psn
-    mock_psn(aioclient_mock)
+    mock_psn(aioclient_mock, presence=MENU)
     await coordinator.async_refresh()  # not a trophy round: no retry yet
     assert _title_calls(aioclient_mock) == 0
     coordinator._round = 0
     await coordinator.async_refresh()
     assert hass.states.get("sensor.ps5_123_latest_trophy").state == "Welcome to the Coast"
+
+
+# --- Trophy event, trophy progress, total play time ---
+
+EVENT = "event.ps5_123_trophy_earned"
+TOTAL = "sensor.ps5_123_total_play_time_in_game"
+IN_GAME = "sensor.ps5_123_trophy_progress_in_game"
+
+
+def _more_trophies(gold: int) -> dict[str, Any]:
+    return {**TROPHIES, "earnedTrophies": {**TROPHIES["earnedTrophies"], "gold": gold}}
+
+
+def _earned(*trophies: tuple[int, str, str]) -> dict[str, Any]:
+    new = [
+        {"trophyId": i, "earned": True, "earnedDateTime": when, "trophyType": grade, "trophyEarnedRate": "5.0"}
+        for i, when, grade in trophies
+    ]
+    return {"trophies": EARNED["trophies"] + new}
+
+
+def _events(hass: HomeAssistant) -> list[tuple[str, str]]:
+    events: list[tuple[str, str]] = []
+
+    @callback
+    def changed(event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if event.data["entity_id"] == EVENT and new and (old is None or old.state != new.state):
+            events.append((new.attributes["event_type"], new.attributes["earned_at"]))
+
+    hass.bus.async_listen("state_changed", changed)
+    return events
+
+
+async def test_trophy_event(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """New trophies while a game runs: one event each in the order earned, within a minute, never twice."""
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    assert hass.states.get(EVENT).state == "unknown"  # what was earned before the start is no event
+    events = _events(hass)
+    await coordinator.async_refresh()
+    assert events == []
+    mock_psn(aioclient_mock, trophies=_more_trophies(81))
+    earned = _earned((4, "2026-11-30T18:05:00Z", "platinum"), (5, "2026-11-30T18:04:59Z", "gold"))
+    with patch.object(psn, "EARNED_URL", psn.EARNED_URL + "/new"):
+        aioclient_mock.get(psn.EARNED_URL.format(account_id=ACCOUNT, np_id=NP_ID), json=earned)
+        await coordinator.async_refresh()  # an ordinary minute
+    assert events == [("gold", "2026-11-30T18:04:59Z"), ("platinum", "2026-11-30T18:05:00Z")]
+    state = hass.states.get(EVENT)
+    assert state.attributes["game"] == "Example Racer" and state.attributes["rarity"] == 5.0
+    assert hass.states.get("sensor.ps5_123_latest_trophy").attributes["grade"] == "platinum"
+    with patch.object(coordinator.client, "presence", side_effect=psn.PSNError("down")):
+        await coordinator.async_refresh()  # the last values stay, the events do not come again
+    await coordinator.async_refresh()
+    assert len(events) == 2
+
+
+async def test_trophy_event_waits_for_the_list(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Sony's counts may be ahead of its list: look again, but only a few times."""
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    events = _events(hass)
+    mock_psn(aioclient_mock, trophies=_more_trophies(81))
+    await coordinator.async_refresh()
+    assert events == []
+    with patch.object(psn, "EARNED_URL", psn.EARNED_URL + "/new"):
+        earned = _earned((4, "2026-11-30T18:05:00Z", "gold"))
+        aioclient_mock.get(psn.EARNED_URL.format(account_id=ACCOUNT, np_id=NP_ID), json=earned)
+        await coordinator.async_refresh()
+    assert events == [("gold", "2026-11-30T18:05:00Z")]
+    mock_psn(aioclient_mock, trophies=_more_trophies(82))
+    for _ in range(6):
+        await coordinator.async_refresh()
+    assert _title_calls(aioclient_mock) == 1 + LATEST_RETRIES
+    assert len(events) == 1
+
+
+async def test_older_game_on_top_repeats_no_event(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Sony lists another game first whose newest trophy is older: the latest trophy stays, no event comes twice."""
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    events = _events(hass)
+    other = {"trophyTitles": [{**TITLES["trophyTitles"][0], "npCommunicationId": "NPWR11111_00"}]}
+    mock_psn(aioclient_mock, trophies=_more_trophies(81), titles=other)
+    older = {"trophies": [{**EARNED["trophies"][1], "earnedDateTime": "2026-10-01T12:00:00Z"}]}
+    aioclient_mock.get(psn.EARNED_URL.format(account_id=ACCOUNT, np_id="NPWR11111_00"), json=older)
+    aioclient_mock.get(psn.TITLE_TROPHIES_URL.format(np_id="NPWR11111_00"), json=TITLE_TROPHIES)
+    for _ in range(4):
+        await coordinator.async_refresh()
+    latest = "sensor.ps5_123_latest_trophy"
+    assert hass.states.get(latest).attributes["earned_at"] == "2026-11-28T20:14:00Z"
+    mock_psn(aioclient_mock, trophies=_more_trophies(82))
+    for _ in range(4):
+        await coordinator.async_refresh()
+    assert events == []
+
+
+async def test_first_trophy_ever(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """No trophy known so far: only the newest one is reported, not a whole old list."""
+    none = {"trophyLevel": 1, "progress": 0, "earnedTrophies": {"platinum": 0, "gold": 0, "silver": 0, "bronze": 0}}
+    mock_psn(aioclient_mock, trophies=none, titles={"trophyTitles": []})
+    entry = await _setup(hass)
+    events = _events(hass)
+    mock_psn(aioclient_mock)
+    await entry.runtime_data.psn.async_refresh()
+    assert events == [("gold", "2026-11-28T20:14:00Z")]
+
+
+async def test_trophies_every_minute_only_in_game(
+    hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
+) -> None:
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    aioclient_mock.mock_calls.clear()
+    for _ in range(3):
+        await coordinator.async_refresh()
+    assert _calls(aioclient_mock, psn.TROPHY_URL) == 3
+    assert _calls(aioclient_mock, psn.TITLES_URL) == _calls(aioclient_mock, psn.TITLE_PROGRESS_URL) == 0
+    assert _calls(aioclient_mock, psn.GAMES_URL) == 0
+    mock_psn(aioclient_mock, presence=MENU)
+    for _ in range(3):
+        await coordinator.async_refresh()
+    assert _calls(aioclient_mock, psn.TROPHY_URL) == 0
+
+
+async def test_total_play_time(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """Sony's hours in the running game, else in the last played one."""
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    state = hass.states.get(TOTAL)
+    assert state.state == "102.5" and state.attributes["unit_of_measurement"] == "h"
+    assert state.attributes["game"] == "EA SPORTS FC 26" and state.attributes["play_count"] == 61
+    assert state.attributes["games"] == {"ASTRO BOT": 15.3, "EA SPORTS FC 26": 102.5}
+    mock_psn(aioclient_mock, presence=MENU)
+    await entry.runtime_data.psn.async_refresh()
+    state = hass.states.get(TOTAL)
+    assert state.state == "15.34" and state.attributes["game"] == "ASTRO BOT"
+    # A game Sony does not list yet
+    new = {"basicPresence": {**PRESENCE["basicPresence"], "gameTitleInfoList": [{"titleName": "Brand New"}]}}
+    mock_psn(aioclient_mock, presence=new)
+    await entry.runtime_data.psn.async_refresh()
+    state = hass.states.get(TOTAL)
+    assert state.state == "unknown" and state.attributes["game"] == "Brand New"
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [("PT228H56M33S", 824193), ("PT45S", 45), ("PT18H", 64800), ("P1DT2H", 93600), ("PT1M2.5S", 62)]
+    + [(text, None) for text in (None, "", "PT", "P", "unsinn")],
+)
+def test_duration(text: str | None, seconds: int | None) -> None:
+    assert psn.duration_seconds(text) == seconds
+
+
+async def test_trophy_progress(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """Fetched when the game or the counts change; an error keeps the value of the same game."""
+    mock_psn(aioclient_mock)
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data.psn
+    state = hass.states.get(IN_GAME)
+    assert state.state == "38" and state.attributes["unit_of_measurement"] == "%"
+    assert state.attributes["game"] == "EA SPORTS FC 26"
+    assert state.attributes["earned"]["bronze"] == 12 and state.attributes["available"]["bronze"] == 25
+    with patch.object(coordinator.client, "title_progress", side_effect=psn.PSNError("down")) as fetch:
+        mock_psn(aioclient_mock, trophies=_more_trophies(81))
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        assert fetch.call_count == 1  # retried in the next slow round
+        assert hass.states.get(IN_GAME).state == "38"
+        mock_psn(aioclient_mock, presence=MENU, trophies=_more_trophies(81))
+        await coordinator.async_refresh()  # now the last played game, the old value would be wrong
+        assert hass.states.get(IN_GAME).state == "unknown"
+    coordinator._round = 0
+    await coordinator.async_refresh()
+    assert hass.states.get(IN_GAME).state == "38"
+
+
+@pytest.mark.parametrize("answer", [{"status": 404}, {"json": {"titles": [{"trophyTitles": []}]}}])
+async def test_trophy_progress_without_trophies(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, answer: dict[str, Any]
+) -> None:
+    aioclient_mock.get(psn.TITLE_PROGRESS_URL.format(account_id=ACCOUNT), **answer)
+    client = psn.PSNClient(async_get_clientsession(hass), ACCOUNT, "refresh", lambda _: None)
+    client.store({"access_token": "acc", "expires_in": 3600})
+    assert await client.title_progress("PPSA00000_00") == {}
+
+
+async def test_games_list_down(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
+    """Only the list of played games fails: everything else stays."""
+    with patch.object(psn.PSNClient, "games", side_effect=psn.PSNNotVisibleError("HTTP 403")):
+        mock_psn(aioclient_mock)
+        await _setup(hass)
+    assert hass.states.get(TOTAL).state == "unavailable"
+    assert hass.states.get(IN_GAME).state == "38"
+    assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
 
 
 async def test_latest_trophy_none_yet(
@@ -704,7 +959,7 @@ async def test_latest_trophy_ps4_title(hass: HomeAssistant, aioclient_mock: Aioh
     )
     client = psn.PSNClient(async_get_clientsession(hass), ACCOUNT, "refresh", lambda _: None)
     client.store({"access_token": "acc", "expires_in": 3600})
-    assert await client.latest_trophy() == {}
+    assert await client.recent_trophies() == []
     last_call = str(aioclient_mock.mock_calls[-1][1])
     assert "npServiceName=trophy" in last_call and "trophy2" not in last_call
     assert psn._rate("n/a") is None

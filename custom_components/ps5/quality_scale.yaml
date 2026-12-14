@@ -79,7 +79,7 @@ rules:
   entity-device-class: done
   entity-disabled-by-default:
     status: exempt
-    comment: Nur vier Entitäten, alle nützlich.
+    comment: Cloud-Entitäten gibt es nur mit PSN-Anmeldung; Geschwätziges (Spieleliste) ist nur ein Attribut.
   entity-translations: done
   exception-translations: done
   icon-translations: done

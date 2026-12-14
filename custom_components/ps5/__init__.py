@@ -16,8 +16,10 @@ from .playtime import STORAGE_VERSION, PlayTimeTracker, async_remove_store, stor
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
+    Platform.EVENT,
     Platform.IMAGE,
     Platform.MEDIA_PLAYER,
+    Platform.NUMBER,
     Platform.SENSOR,
     Platform.SWITCH,
     Platform.UPDATE,

@@ -1,9 +1,15 @@
-"""Play time today and this week, counted locally from the console's power state (and the game from the PSN cloud).
+"""Play time today, this week and this month, sessions and the daily limit.
+
+Counted locally from the console's power state (and the game from the PSN cloud).
 
 Every status poll (5 s) adds the time since the previous poll to the counters, if the console was on during it.
 A poll interval that crosses midnight is split at midnight, so the old day keeps its share and the new day starts
 with the rest. Days and weeks (from Monday) follow HA's local time zone. The counters live in a Store, so they
 survive restarts; the time HA itself was down is never counted (nobody knows whether the console was on then).
+
+A session runs from switching on to switching off. A restart of HA in between does not end it, as long as HA was not
+away longer than MAX_GAP. The daily limit is only counted here (time left, limit reached), switching off is up to
+automations.
 
 An additional PSN profile (#3) gets a tracker of its own: it counts while the console is on and the profile is on a
 PS5 according to its PSN presence (fetched every minute), "in game" while that presence lists a game.
@@ -50,6 +56,10 @@ def week_start(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
+def month_start(day: date) -> date:
+    return day.replace(day=1)
+
+
 @dataclass(slots=True)
 class Period:
     """Seconds the console was on / a game was running in one day or week, plus seconds per game."""
@@ -79,6 +89,25 @@ class Period:
         )
 
 
+@dataclass(slots=True)
+class Session:
+    """The console was on from `start` at least until `seen`."""
+
+    start: datetime
+    seen: datetime
+
+    @property
+    def seconds(self) -> float:
+        return max(0.0, (self.seen - self.start).total_seconds())
+
+    def as_dict(self) -> dict[str, str]:
+        return {"start": self.start.isoformat(), "seen": self.seen.isoformat()}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str] | None) -> Session | None:
+        return cls(datetime.fromisoformat(data["start"]), datetime.fromisoformat(data["seen"])) if data else None
+
+
 def minutes(seconds: float) -> int:
     return int(seconds // 60)
 
@@ -100,6 +129,12 @@ class PlayTimeTracker:
         today = dt_util.now().date()
         self.day = Period(today)
         self.week = Period(week_start(today))
+        self.month = Period(month_start(today))
+        # Running session (None: off) and the one before it
+        self.session: Session | None = None
+        self.last_session: Session | None = None
+        # Daily limit in minutes, 0 = none
+        self.limit = 0
         # Previous poll: time, console on, running game. None after a (re)start: nothing to count yet
         self._last: tuple[datetime, bool, str | None] | None = None
         self._listeners: list[CALLBACK_TYPE] = []
@@ -115,6 +150,10 @@ class PlayTimeTracker:
         if stored:
             self.day = Period.from_dict(stored["day"])
             self.week = Period.from_dict(stored["week"])
+            self.month = self._stored_month(stored.get("month"))
+            self.session = Session.from_dict(stored.get("session"))
+            self.last_session = Session.from_dict(stored.get("last_session"))
+            self.limit = int(stored.get("limit") or 0)
             self.known_profiles = {str(sid) for sid in stored.get("profiles") or []}
         self.sample(dt_util.utcnow())
         entry = self.coordinator.config_entry
@@ -125,6 +164,28 @@ class PlayTimeTracker:
         ]
         # Via the entry as well, so the listeners also go away when the setup fails after this point
         entry.async_on_unload(self._close)
+
+    def _stored_month(self, stored: dict[str, Any] | None) -> Period:
+        """The month, or what is known of it when the counters come from a version without it."""
+        if stored:
+            return Period.from_dict(stored)
+        start = month_start(self.day.start)
+        known = self.week if self.week.start >= start else self.day
+        return Period(start, known.on, known.in_game, dict(known.games))
+
+    @property
+    def remaining(self) -> int | None:
+        """Minutes left today, None without a limit."""
+        return max(0, self.limit - minutes(self.day.on)) if self.limit else None
+
+    @property
+    def limit_reached(self) -> bool:
+        return self.remaining == 0
+
+    async def async_set_limit(self, limit: int) -> None:
+        self.limit = limit
+        self._update_listeners()
+        await self.async_save()
 
     @callback
     def _close(self) -> None:
@@ -147,7 +208,14 @@ class PlayTimeTracker:
         await self._store.async_remove()
 
     def _data(self) -> dict[str, Any]:
-        data: dict[str, Any] = {"day": self.day.as_dict(), "week": self.week.as_dict()}
+        data: dict[str, Any] = {
+            "day": self.day.as_dict(),
+            "week": self.week.as_dict(),
+            "month": self.month.as_dict(),
+            "session": self.session.as_dict() if self.session else None,
+            "last_session": self.last_session.as_dict() if self.last_session else None,
+            "limit": self.limit,
+        }
         if self.profile is None:
             data["profiles"] = sorted(self.known_profiles)
         return data
@@ -171,8 +239,8 @@ class PlayTimeTracker:
             return True, (data.game.get("titleName") or None) if data.playing_on_ps5 else None
         status = coordinator.last_status
         game = status.app_name if status else None
-        if not game and cloud is not None and cloud.playing_on_ps5:
-            game = cloud.game.get("titleName") or None
+        if not game and psn is not None:
+            game = psn.console_game.get("titleName") or None
         return True, game
 
     @callback
@@ -187,6 +255,7 @@ class PlayTimeTracker:
         """Count the time since the previous poll with the state of that poll, then remember the current state."""
         if self._closed:
             return
+        on_until_now = False
         if self._last is not None:
             since, was_on, was_game = self._last
             if timedelta(0) < now - since <= MAX_GAP:
@@ -196,8 +265,10 @@ class PlayTimeTracker:
                     self._roll(midnight)
                     cursor = midnight
                 self._add(now - cursor, was_on, was_game)
+                on_until_now = was_on
         self._roll(now)
         on, game = self._current()
+        self._update_session(now, on, on_until_now)
         self._last = (now, on, game)
         # async_delay_save restarts its timer on every call; with a poll every 5 s it would never write.
         # A clock that jumped back must not hold the next save off until it catches up.
@@ -205,18 +276,38 @@ class PlayTimeTracker:
         if due is None or now >= due or due - now > timedelta(seconds=SAVE_DELAY):
             self._store.async_delay_save(self._data, SAVE_DELAY)
             self._save_due = now + timedelta(seconds=SAVE_DELAY)
+        self._update_listeners()
+
+    @callback
+    def _update_listeners(self) -> None:
         for update in list(self._listeners):
             update()
+
+    def _update_session(self, now: datetime, on: bool, on_until_now: bool) -> None:
+        session = self.session
+        if session is not None:
+            if on_until_now:
+                session.seen = max(session.seen, now)
+            if not on or now - session.seen > MAX_GAP:
+                # Off now, or nobody knows what happened since (HA was away): it ended when it was last seen
+                self.last_session, self.session = session, None
+            else:
+                session.seen = max(session.seen, now)
+        if on and self.session is None:
+            self.session = Session(now, now)
 
     def _add(self, span: timedelta, on: bool, game: str | None) -> None:
         seconds = span.total_seconds()
         self.day.add(seconds, on, game)
         self.week.add(seconds, on, game)
+        self.month.add(seconds, on, game)
 
     def _roll(self, now: datetime) -> None:
-        """Start a new day / week, but only forwards: a clock that is behind (no NTP yet at boot) keeps the counts."""
+        """Start a new day / week / month, but only forwards: a clock behind (no NTP yet at boot) keeps the counts."""
         today = dt_util.as_local(now).date()
         if today > self.day.start:
             self.day = Period(today)
         if week_start(today) > self.week.start:
             self.week = Period(week_start(today))
+        if month_start(today) > self.month.start:
+            self.month = Period(month_start(today))

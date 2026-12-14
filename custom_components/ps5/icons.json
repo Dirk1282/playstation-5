@@ -63,6 +63,27 @@
       },
       "playtime_game_today": {
         "default": "mdi:timer-play-outline"
+      },
+      "active_player": {
+        "default": "mdi:account-star"
+      },
+      "playtime_month": {
+        "default": "mdi:calendar-month"
+      },
+      "playtime_remaining": {
+        "default": "mdi:timer-sand"
+      },
+      "on_since": {
+        "default": "mdi:clock-start"
+      },
+      "last_session": {
+        "default": "mdi:history"
+      },
+      "game_total": {
+        "default": "mdi:timer-star-outline"
+      },
+      "game_progress": {
+        "default": "mdi:progress-star"
       }
     },
     "binary_sensor": {
@@ -77,6 +98,9 @@
         "state": {
           "off": "mdi:controller-off"
         }
+      },
+      "limit_reached": {
+        "default": "mdi:timer-alert-outline"
       }
     },
     "image": {
@@ -85,6 +109,16 @@
       },
       "avatar": {
         "default": "mdi:account-circle"
+      }
+    },
+    "number": {
+      "daily_limit": {
+        "default": "mdi:timer-cog-outline"
+      }
+    },
+    "event": {
+      "trophy": {
+        "default": "mdi:trophy-award"
       }
     }
   }

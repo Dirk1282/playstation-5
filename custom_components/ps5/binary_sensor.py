@@ -1,4 +1,4 @@
-"""PS Plus abonniert (aus der PSN-Cloud, nur wenn eingerichtet); additional profiles: on this PS5 (#3)."""
+"""PS Plus (PSN cloud), additional profiles on this PS5 (#3), daily limit reached."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .cloud import PART_PRESENCE, PART_PROFILE, PSNCoordinator, PSNProfile, live_profiles
 from .coordinator import STATE_ON, PS5ConfigEntry, PS5Coordinator
-from .entity import PSNEntity
+from .entity import PlayTimeEntity, PSNEntity
 
 PARALLEL_UPDATES = 0
 
@@ -18,14 +18,26 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: PS5ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
+    async_add_entities([LimitReachedSensor(coordinator, coordinator.playtime, "limit_reached")])
     if coordinator.psn:
         psn = coordinator.psn
         async_add_entities([PSPlusSensor(coordinator, psn, "ps_plus")])
         for profile in live_profiles(entry, psn.profiles):
             async_add_entities(
-                [ProfileOnConsoleSensor(coordinator, psn, "on_console", profile)],
+                [
+                    ProfileOnConsoleSensor(coordinator, psn, "on_console", profile),
+                    LimitReachedSensor(coordinator, coordinator.profile_playtime[profile.subentry_id], "limit_reached"),
+                ],
                 config_subentry_id=profile.subentry_id,
             )
+
+
+class LimitReachedSensor(PlayTimeEntity, BinarySensorEntity):
+    """The daily limit is used up. Off without a limit and again from midnight."""
+
+    @property
+    def is_on(self) -> bool:
+        return self._tracker.limit_reached
 
 
 class PSPlusSensor(PSNEntity, BinarySensorEntity):
