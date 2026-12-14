@@ -5,15 +5,17 @@
   <img src="docs/images/readme-title-light.webp" alt="PlayStation 5: your PS5 in Home Assistant, fully local. Local, no cloud. Wake and rest mode. In the Marketplace." />
 </picture>
 
-[![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FSH1FT-W%2Fplaystation-5%2Fmain%2Fcustom_components%2Fps5%2Fmanifest.json&query=%24.version&label=version&style=flat-square&color=0070D1&labelColor=111111)](https://github.com/SH1FT-W/playstation-5/releases/latest)
+[![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FDirk1282%2Fplaystation-5%2Fmain%2Fcustom_components%2Fps5%2Fmanifest.json&query=%24.version&label=version&style=flat-square&color=0070D1&labelColor=111111)](https://github.com/Dirk1282/playstation-5/releases)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-0070D1?style=flat-square&labelColor=111111&logo=homeassistant&logoColor=white)](https://www.home-assistant.io)
-[![Marketplace](https://img.shields.io/badge/Marketplace-default-0070D1?style=flat-square&labelColor=111111)](https://hacs.xyz)
+[![Marketplace](https://img.shields.io/badge/Marketplace-custom-0070D1?style=flat-square&labelColor=111111)](https://hacs.xyz)
 
-<a href="https://sh1ft-w.github.io/playstation-5"><b>Website</b></a>&emsp;<a href="#get-started">Get started</a>&emsp;<a href="#entities">Entities</a>&emsp;<a href="#examples">Examples</a>&emsp;<a href="CHANGELOG.md">Changelog</a>
+<a href="https://github.com/SH1FT-W/playstation-5"><b>Original project</b></a>&emsp;<a href="#get-started">Get started</a>&emsp;<a href="#entities">Entities</a>&emsp;<a href="#examples">Examples</a>&emsp;<a href="CHANGELOG.md">Changelog</a>
 
 </div>
 
 <br/>
+
+> **This is a fork** of [SH1FT-W/playstation-5](https://github.com/SH1FT-W/playstation-5), modified by Dirk1282 since 14.12.2026. It adds an active player sensor, daily limits, a trophy event, sessions and blueprints, and rides out short outages. All changes are in the [changelog](CHANGELOG.md). Both use the domain `ps5`, so install only one of them. Please report problems with this fork here, not to the original project.
 
 Your PS5 in Home Assistant, the way the PS App sees it at home: **on, rest mode or off, wake it up, send it to sleep.** Straight over your network, without cloud, MQTT or an extra app.
 
@@ -40,11 +42,11 @@ The PS5 does not tell the local network which game is running. If you want the g
 <a id="get-started"></a><a id="install"></a><a id="set-up"></a>
 ## Get started
 
-[![Open in the Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=SH1FT-W&repository=playstation-5&category=integration)
+[![Open in the Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Dirk1282&repository=playstation-5&category=integration)
 
 Before you start, check three switches on the PS5: **Enable Remote Play**, and under **Power Saving > Features Available in Rest Mode** both **Stay Connected to the Internet** and **Enable Turning On PS5 from Network**. Without them it cannot be woken.
 
-1. **Install it.** Search for **PlayStation 5** under **Settings > Marketplace** (called HACS before Home Assistant 2026.11), download it and restart Home Assistant.
+1. **Install it.** Use the button above, or add `https://github.com/Dirk1282/playstation-5` as a custom repository (type Integration) under **Settings > Marketplace** (called HACS before Home Assistant 2026.11). Download it and restart Home Assistant. If the original is installed, remove its download in the Marketplace first, but keep the PlayStation 5 entry under **Devices & services**: pairing and play time stay.
 2. **Add the console.** It usually shows up under **Settings > Devices & services > Discovered**. If not, choose **Add integration > PlayStation 5**. It has to be on or in rest mode.
 3. **Pair it.** On the PS5 open **Settings > System > Remote Play > Pair device** and enter the 8-digit PIN in Home Assistant.
 4. **Your PSN account.** Enter the account ID if you know it (it is filled in when the PlayStation Network integration is set up). Otherwise paste an NPSSO token: sign in at playstation.com, open https://ca.account.sony.com/api/v1/ssocookie and copy the value after `npsso`. Leave **Also use the NPSSO token for the PSN cloud** ticked to switch on game, trophies and online status right away.
@@ -54,7 +56,7 @@ You can add the PSN login later under **three dots > Configure**. A new IP addre
 <details>
 <summary>Install by hand</summary>
 
-1. Download the [latest release](https://github.com/SH1FT-W/playstation-5/releases/latest).
+1. Download the [latest release](https://github.com/Dirk1282/playstation-5/releases).
 2. Copy `custom_components/ps5` into `/config/custom_components/` and restart Home Assistant.
 
 </details>
@@ -135,9 +137,9 @@ Ready-made automations: import one, pick your entities, done.
 
 | Blueprint | Does | |
 |:--|:--|:--|
-| TV input | Switches the TV on and to the console when the PS5 starts; actions of your choice when it stops, only while the TV still shows it | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Ftv_input.yaml) |
-| Daily limit | Warns before the limit is used up, then rest mode after a grace period. For the console or for one profile. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fdaily_limit.yaml) |
-| Bedtime | Warning, rest mode at bedtime, and it stays off until the morning. Days of your choice. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FSH1FT-W%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fbedtime.yaml) |
+| TV input | Switches the TV on and to the console when the PS5 starts; actions of your choice when it stops, only while the TV still shows it | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FDirk1282%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Ftv_input.yaml) |
+| Daily limit | Warns before the limit is used up, then rest mode after a grace period. For the console or for one profile. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FDirk1282%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fdaily_limit.yaml) |
+| Bedtime | Warning, rest mode at bedtime, and it stays off until the morning. Days of your choice. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FDirk1282%2Fplaystation-5%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fps5%2Fbedtime.yaml) |
 
 <details>
 <summary>Announce a platinum trophy</summary>
@@ -206,7 +208,7 @@ actions:
       custom_components.ps5: debug
   ```
 
-When you open an [issue](https://github.com/SH1FT-W/playstation-5/issues), attach the diagnostics (**Settings > Devices & services > PlayStation 5 > three dots > Download diagnostics**). Never post your NPSSO token.
+When you open an [issue](https://github.com/Dirk1282/playstation-5/issues), attach the diagnostics (**Settings > Devices & services > PlayStation 5 > three dots > Download diagnostics**). Never post your NPSSO token.
 
 </details>
 
@@ -249,7 +251,7 @@ Test requirements: `pip install -r requirements_test.txt`. GitHub Actions runs t
 
 ## License
 
-[GPLv3](LICENSE), because the Remote Play protocol and key tables come from pyremoteplay. Copyright 2026 SH1FT-W.
+[GPLv3](LICENSE), because the Remote Play protocol and key tables come from pyremoteplay. Copyright 2026 SH1FT-W, changes in this fork by Dirk1282.
 
 <sub>PlayStation 5 is an independent project, not affiliated with, endorsed or sponsored by Sony Interactive Entertainment. PlayStation, PS5 and PlayStation Network are trademarks or registered trademarks of Sony Interactive Entertainment Inc.</sub>
 
@@ -260,5 +262,5 @@ Test requirements: `pip install -r requirements_test.txt`. GitHub Actions runs t
 <br/>
 <sub>More open source for Home Assistant and the Mac at <a href="https://sh1ft-w.github.io">sh1ft-w.github.io</a></sub>
 <br/>
-<sub>Like this project? <a href="https://buymeacoffee.com/sh1ft_w">Buy me a coffee</a></sub>
+<sub>Like this project? Support its original author: <a href="https://buymeacoffee.com/sh1ft_w">Buy me a coffee</a></sub>
 </div>

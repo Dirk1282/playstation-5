@@ -4,8 +4,8 @@ blueprint:
     Puts the PS5 into rest mode at bedtime, with a warning before. Until the morning it is put back to rest mode when
     somebody switches it on.
   domain: automation
-  author: SH1FT-W
-  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/bedtime.yaml
+  author: Dirk1282
+  source_url: https://github.com/Dirk1282/playstation-5/blob/main/blueprints/automation/ps5/bedtime.yaml
   homeassistant:
     min_version: 2026.9.0
   input:

@@ -5,8 +5,8 @@ blueprint:
     number "Daily play time limit" of the console or of a PSN profile. Switching the console on again on the same day
     puts it back to rest mode after the same grace period.
   domain: automation
-  author: SH1FT-W
-  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/daily_limit.yaml
+  author: Dirk1282
+  source_url: https://github.com/Dirk1282/playstation-5/blob/main/blueprints/automation/ps5/daily_limit.yaml
   homeassistant:
     min_version: 2026.9.0
   input:

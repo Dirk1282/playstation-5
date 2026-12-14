@@ -4,8 +4,8 @@ blueprint:
     Selects the console's input on the TV when the PS5 starts, and can switch the TV on first. When the PS5 goes to
     rest mode, actions of your choice run, but only while the TV still shows the console.
   domain: automation
-  author: SH1FT-W
-  source_url: https://github.com/SH1FT-W/playstation-5/blob/main/blueprints/automation/ps5/tv_input.yaml
+  author: Dirk1282
+  source_url: https://github.com/Dirk1282/playstation-5/blob/main/blueprints/automation/ps5/tv_input.yaml
   homeassistant:
     min_version: 2026.9.0
   input:
