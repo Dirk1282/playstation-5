@@ -7,6 +7,9 @@ Additional PSN profiles (#3, config subentries) are read the same way with the o
 presence every minute, trophies and profile every 15th round. What Sony does not show for a profile (not friends,
 privacy settings) only makes that profile's matching entities unavailable and is logged once per change.
 
+All of this only while the console is on. In rest mode or off (and IDLE_AFTER later, so the online status and late
+trophies still arrive) there is one full round every IDLE_INTERVAL; switching on starts a full round right away.
+
 A failed request does not count right away: the last values stay until FAILED_ROUNDS rounds in a row failed. Trophies
 and profile fail on their own, so the game and the online status keep working while only Sony's trophy service is down.
 
@@ -40,6 +43,7 @@ from .const import (
     DOMAIN,
     SUBENTRY_PROFILE,
 )
+from .coordinator import STATE_ON
 from .psn import (
     PSNClient,
     PSNError,
@@ -51,11 +55,15 @@ from .psn import (
 )
 
 if TYPE_CHECKING:
-    from .coordinator import PS5ConfigEntry
+    from .coordinator import PS5ConfigEntry, PS5Coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
 CLOUD_INTERVAL = timedelta(seconds=60)
+# While the console is in rest mode or off. Each of these rounds is a slow one, so trophies stay 15 minutes fresh
+IDLE_INTERVAL = timedelta(minutes=15)
+# So long after switching off the rounds still come every minute (seconds)
+IDLE_AFTER = 5 * 60
 # Trophäen und Profil ändern sich selten: jede 15. Runde
 SLOW_EVERY = 15
 # So früh vor Ablauf des Erneuerungs-Tokens erscheint die Reparatur (ohne gespeichertes NPSSO)
@@ -169,6 +177,13 @@ class PSNData:
         return part not in self.hidden and failures < FAILED_ROUNDS and (not failures or bool(getattr(self, part)))
 
     @property
+    def retrying(self) -> bool:
+        """Something failed, here or in an additional profile, but not for so long that its values are gone."""
+        return any(0 < failures < FAILED_ROUNDS for failures in (self.failures, *self.part_failures.values())) or any(
+            data.retrying for data in self.profiles.values()
+        )
+
+    @property
     def game(self) -> dict[str, Any]:
         titles = self.presence.get("gameTitleInfoList") or []
         return dict(titles[0]) if titles else {}
@@ -228,7 +243,13 @@ class Player:
 
 
 class PSNCoordinator(DataUpdateCoordinator[PSNData]):
-    def __init__(self, hass: HomeAssistant, entry: PS5ConfigEntry, profiles: list[PSNProfile] | None = None) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: PS5ConfigEntry,
+        profiles: list[PSNProfile] | None = None,
+        console: PS5Coordinator | None = None,
+    ) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN}_psn", update_interval=CLOUD_INTERVAL)
         self._entry = entry
         # Created during setup, so HA detaches it again when the entry is unloaded
@@ -251,6 +272,38 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         self._renew_not_before: float | None = None
         # Failed rounds in a row
         self._failures = 0
+        # The console's local status sets the pace (None: always every minute)
+        self._console = console
+        self._console_on = self._console_is_on
+        # When it was last seen on (monotonic), None: not since the start
+        self._last_on = time.monotonic() if self._console_on else None
+        if console is not None:
+            entry.async_on_unload(console.async_add_listener(self._on_console))
+
+    @property
+    def _console_is_on(self) -> bool:
+        """Really measured, not the expected state of a transition."""
+        return self._console is None or self._console.last_actual == STATE_ON
+
+    @callback
+    def _on_console(self) -> None:
+        """Every status poll of the console: once it is switched on, do not wait for the next idle round."""
+        was_on, self._console_on = self._console_on, self._console_is_on
+        if self._console_on:
+            self._last_on = time.monotonic()
+            if not was_on:
+                self._round = 0
+                self._entry.async_create_background_task(
+                    self.hass, self.async_request_refresh(), f"{DOMAIN}_psn_console_on"
+                )
+
+    def _next_interval(self, data: PSNData | None) -> timedelta:
+        """Every minute while the console is on, shortly after, and while something is retried."""
+        if self._console_is_on or (data is not None and data.retrying):
+            return CLOUD_INTERVAL
+        if self._last_on is not None and time.monotonic() - self._last_on < IDLE_AFTER:
+            return CLOUD_INTERVAL
+        return IDLE_INTERVAL
 
     @property
     def players(self) -> list[Player]:
@@ -521,6 +574,10 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
                 data.title_progress = old.title_progress
 
     async def _async_update_data(self) -> PSNData:
+        if self.update_interval == IDLE_INTERVAL:
+            self._round = 0  # an idle round is always a slow one
+        # Home Assistant plans the next round after this one: a failed one is retried in a minute, on or off
+        self.update_interval = CLOUD_INTERVAL
         await self._async_renew()
         try:
             try:
@@ -532,6 +589,7 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
                 data = await self._async_fetch(self.data)
         except PSNTokenError as err:
             self._failures = 0
+            self.update_interval = self._next_interval(None)  # only a new NPSSO helps, and that reloads the entry
             self._issue(expired=True)
             raise UpdateFailed(translation_domain=DOMAIN, translation_key="psn_expired") from err
         except PSNError as err:
@@ -554,6 +612,7 @@ class PSNCoordinator(DataUpdateCoordinator[PSNData]):
         else:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id(self._entry.entry_id))
         self._round += 1
+        self.update_interval = self._next_interval(data)
         return data
 
 

@@ -282,6 +282,7 @@ async def test_profile_values(hass: HomeAssistant, console: Console, aioclient_m
 async def test_profile_requests(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
     """In the menu only the presence each minute; trophies in the slow round, latest trophy only on new counts."""
     menu = {"basicPresence": {**FRIEND_PRESENCE["basicPresence"], "gameTitleInfoList": []}}
+    console.answer = status(True)  # every minute only while the console is on
     mock_all(aioclient_mock, presence=menu)
     entry = await _setup(hass)
     coordinator = entry.runtime_data.psn
@@ -379,6 +380,7 @@ async def test_profile_limit(
 
 async def test_profile_not_visible(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
     """Not friends or private: only the hidden part is unavailable, logged once, no repair, the owner unaffected."""
+    console.answer = status(True)  # every minute only while the console is on
     mock_all(aioclient_mock, presence_status=403, trophies_status=403)
     with patch("custom_components.ps5.cloud._LOGGER") as log:
         entry = await _setup(hass)

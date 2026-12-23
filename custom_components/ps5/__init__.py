@@ -59,7 +59,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
     # The console's device up front: the profile devices (#3) on any platform point to it with via_device_id
     coordinator.device_id = async_register_ps5_device(hass, coordinator)
     if entry.data.get(CONF_PSN_TOKEN):
-        coordinator.psn = PSNCoordinator(hass, entry, profiles)
+        coordinator.psn = PSNCoordinator(hass, entry, profiles, coordinator)
         # Erste Cloud-Abfrage im Hintergrund: das Setup wartet nicht auf Sony (bis 30 s). Cloud weg oder
         # Token abgelaufen: nur die Cloud-Entitäten sind dann nicht verfügbar, der lokale Teil läuft weiter.
         entry.async_create_background_task(hass, coordinator.psn.async_refresh(), f"{DOMAIN}_psn_first_refresh")

@@ -12,7 +12,7 @@ away longer than MAX_GAP. The daily limit is only counted here (time left, limit
 automations.
 
 An additional PSN profile (#3) gets a tracker of its own: it counts while the console is on and the profile is on a
-PS5 according to its PSN presence (fetched every minute), "in game" while that presence lists a game.
+PS5 according to its PSN presence (fetched every minute then), "in game" while that presence lists a game.
 """
 
 from __future__ import annotations
