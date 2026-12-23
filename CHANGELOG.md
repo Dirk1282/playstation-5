@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Changed:** The PSN cloud is only asked every minute while the console is on. In rest mode or off it is asked every
+  15 minutes, starting 5 minutes after switching off, which also means far fewer DNS queries for `m.np.playstation.com`.
+  Switching on asks at once. While this console is not on, the online status and playing on another device show up to
+  15 minutes later.
+
 ## 26.12.5 – 14.12.2026
 
 - **New:** Dashboard card "PlayStation 5", included in the integration: running game with cover, player and power

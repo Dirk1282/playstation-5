@@ -81,7 +81,7 @@ IDs for a console named "PlayStation 5". Names are in English and German.
 | `sensor.playstation_5_active_player` | Who is playing: you or one of [your added profiles](#profiles). Attributes `game` and `players` (everybody PSN shows on a PS5). |
 | `sensor.playstation_5_game` | Current game, attribute `title_id`. The game of the active player, so also that of an added profile. |
 | `sensor.playstation_5_play_time_in_game_today` | Minutes in a game today, attribute `games` per game |
-| `sensor.playstation_5_online_status`, `_last_online`, `_online_id` | Your PSN profile |
+| `sensor.playstation_5_online_status`, `_last_online`, `_online_id` | Your PSN profile. Up to 15 minutes late while the console is not on. |
 | `sensor.playstation_5_trophy_level`, `_trophy_level_progress` | Trophy level |
 | `sensor.playstation_5_platinum_trophies`, `_gold_`, `_silver_`, `_bronze_trophies` | Trophy counts |
 | `sensor.playstation_5_latest_trophy` | Latest earned trophy, attributes `description`, `grade`, `game`, `icon_url`, `earned_at`, `rarity` (earned rate in %) |
@@ -139,7 +139,7 @@ What Sony shows decides what you get:
 - What Sony hides stays **unavailable** in Home Assistant. The log says once which part is hidden, and again once it is visible. No repair, nothing else stops.
 - PSN does not say which PS5 a profile is on. A friend on their own PS5 counts as "on this PS5" while yours happens to be on too. With "appear offline" a profile only counts while it plays a game.
 - The console's active player, game and cover follow a profile only while your own account is not on a PS5. With several profiles, one that plays a game comes first. So a friend at home on their own PS5 can show up as active player while your console is on and you are not signed in.
-- Each profile adds one request a minute (presence), one more while it plays (trophy counts) and a few every 15 minutes (trophies, profile, played games; the latest trophy and the progress only when something changed).
+- While the console is on, each profile adds one request a minute (presence), one more while it plays (trophy counts) and a few every 15 minutes (trophies, profile, played games; the latest trophy and the progress only when something changed). In rest mode or off, everything is read every 15 minutes.
 - Remove a profile with the three dots on its entry. Its device, entities and play time go with it.
 
 <a id="wake-from-fully-off"></a>
@@ -250,7 +250,7 @@ When you open an [issue](https://github.com/Dirk1282/playstation-5/issues), atta
 |:--|:--|:--|
 | DDP, UDP 9302 | Status and wake-up, like the PS App at home | every 5 seconds |
 | Remote Play, TCP 9295 | Pairing once, then a short session that only sends rest mode | when switching off |
-| PSN (optional) | Presence and game, trophy counts while playing; the rest every 15 minutes. Per account. | every minute |
+| PSN (optional) | Presence and game, trophy counts while playing; the rest every 15 minutes. Per account. | every minute while the console is on, else every 15 minutes |
 | Sony's update page | Latest system software | every 6 hours |
 
 The Remote Play handshake is re-implemented after [pyremoteplay](https://github.com/ktnrg45/pyremoteplay) by ktnrg45, and the key tables in `keys.py` are taken from it; pyremoteplay builds on [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki). The PSN sign-in uses the same public PS App client parameters as [PSNAWP](https://github.com/isFakeAccount/psnawp). Thanks for the groundwork. Details in [`NOTICE`](NOTICE), protocol notes in [`CLAUDE.md`](CLAUDE.md) (German).

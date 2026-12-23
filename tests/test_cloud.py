@@ -724,6 +724,7 @@ async def test_latest_trophy_failure_keeps_rest(
     hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """Sony failing on the trophy list leaves the other values alone; the next trophy round tries again."""
+    console.answer = status(True)  # every minute only while the console is on
     mock_psn(aioclient_mock, presence=MENU, titles_status=500)
     entry = await _setup(hass)
     assert hass.states.get("sensor.ps5_123_trophy_level").state == "312"
@@ -853,6 +854,7 @@ async def test_first_trophy_ever(hass: HomeAssistant, console: Console, aioclien
 async def test_trophies_every_minute_only_in_game(
     hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker
 ) -> None:
+    console.answer = status(True)  # every minute only while the console is on
     mock_psn(aioclient_mock)
     entry = await _setup(hass)
     coordinator = entry.runtime_data.psn
@@ -899,6 +901,7 @@ def test_duration(text: str | None, seconds: int | None) -> None:
 
 async def test_trophy_progress(hass: HomeAssistant, console: Console, aioclient_mock: AiohttpClientMocker) -> None:
     """Fetched when the game or the counts change; an error keeps the value of the same game."""
+    console.answer = status(True)  # every minute only while the console is on
     mock_psn(aioclient_mock)
     entry = await _setup(hass)
     coordinator = entry.runtime_data.psn
